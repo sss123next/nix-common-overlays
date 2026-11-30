@@ -4,7 +4,7 @@ self: super: {
     with super;
     stdenv.mkDerivation (finalAttrs: {
       pname = "llama-cpp-vulkan";
-      version = "unstable-2026-11-28";
+      version = "unstable-2026-11-30";
 
       # fetchGit с ref без rev невозможен в pure-mode (flake eval падает:
       # "in pure evaluation mode, 'fetchGit' doesn't fetch unlocked input"),
@@ -13,14 +13,14 @@ self: super: {
       src = fetchFromGitHub {
         owner = "ggml-org";
         repo = "llama.cpp";
-        rev = "115deee8ecfbbacb1ab8a6137b62aac1f2f0724d";
-        hash = "sha256-lR+2/bnw4yxyf1zkWNgXJm8HT2ZtgXmngsRLPIVgtP8=";
+        rev = "9a278b02b83d476d7c9758c8c91e32392f896e66";
+        hash = "sha256-Cfocr60z/4Fwa4dx04LtR9+qeQ2oZE8T2OO4k80FRIk=";
       };
 
       # Реквизиты для build-info (в tarball'е .git нет → git-ветка не сработает):
-      # 12840 = rev-list --count master на момент пина srcRev.
-      buildNumber = "12840";
-      buildCommit = "115deee8";
+      # 12855 = rev-list --count master на момент пина srcRev.
+      buildNumber = "12855";
+      buildCommit = "9a278b02";
 
       # -march=native не использовать: сборка идёт на удалённых билдерах,
       # целевая машина неизвестна. В Nix SOURCE_DATE_EPOCH задан, поэтому
