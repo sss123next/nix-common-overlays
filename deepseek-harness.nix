@@ -23,13 +23,13 @@ self: super: {
       # Release candidate tags exist; pinned to the most recent one.
       # Node 26 migration: nixpkgs default was nodejs_22 (below engine floor >=24.9.0).
       # rc.3 adds @deepseek-ai/dsh-terminal-panel workspace dep.
-      version = "v0.2.3-alpha.2-unstable-2026-11-22";
+      version = "v0.2.3-alpha.3-unstable-2026-11-28";
 
       src = fetchFromGitHub {
         owner = "deepseek-ai";
         repo = "deepseek-harness";
-        rev = "refs/tags/dsh-v0.2.3-alpha.2";
-        hash = "sha256-rahOnpB3BGTEg5hscD6YlRWgCRNmhW00YF0j43AuSTU=";
+        rev = "refs/tags/dsh-v0.2.3-alpha.3";
+        hash = "sha256-WNu1bNrifAeabphYwpQvRVq6VTvhKTXB86RzCY0DtTI=";
       };
 
       # packageManager: pnpm@11.28.5 (nixpkgs pnpm_11 lags a bit; tolerated).
@@ -58,7 +58,7 @@ self: super: {
         inherit pname version src pnpm;
         pnpmWorkspaces = [ ];
         fetcherVersion = 4;
-        hash = "sha256-5eUkgQcMw6d6+yTzJMZgIYYeC/8RtfgIXnkEn+1a8HY=";
+        hash = "sha256-ne/5DpoTpFy1sAogR9L2oNPx9kyAOv33DoRuO9i7PAA=";
       };
 
       # Honour $SHELL in LocalBashExecutor.execute() and
@@ -74,7 +74,7 @@ self: super: {
       # fetchFromGitHub provides no .git; client-build-environment.ts reads this
       # public value instead of spawning `git rev-parse HEAD`, and its dirty
       # probe treats a missing git as "no metadata" (no dirty marker).
-      env.DSH_CLIENT_COMMIT_HASH = "4b399c39a6d1479cd84ca591b4d7c88e24d38a96";
+      env.DSH_CLIENT_COMMIT_HASH = "841f76d3c51966375ebed9b25512ebce4ac02079";
 
       # `pnpm run build` (scripts/build.ts) = build:native-system (flock Node-API
       # addon; needs the node headers next to process.execPath) + build:lib (tsc
