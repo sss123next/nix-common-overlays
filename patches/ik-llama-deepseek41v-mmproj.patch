@@ -274,9 +274,9 @@ index c7b95e55..8fd4ce4d 100644
          case PROJECTOR_TYPE_DEEPSEEK4V:
          case PROJECTOR_TYPE_DEEPSEEK41:
 +        case PROJECTOR_TYPE_DEEPSEEK41V:
+         case PROJECTOR_TYPE_INKLING2V:
              return ctx->model.mm_2_w->ne[1];
          case PROJECTOR_TYPE_COGVLM:
-         case PROJECTOR_TYPE_GLM4V:
 @@ -6842,6 +6993,11 @@ int clip_get_audio_n_mel(const struct clip_ctx * ctx) {
  
  int clip_get_image_max_tokens(const struct clip_ctx * ctx) {

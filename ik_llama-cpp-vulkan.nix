@@ -7,15 +7,15 @@ self: super: {
       let
         # Пин апстрима: релизных тегов у ik_llama.cpp нет (только стаб t0002),
         # см. research/nix-overlays/git-version-packaging.
-        srcRev = "c9643aeba313e38bf49d03596c0c14484b2021f9";
+        srcRev = "02bc41b191f2dddbfa8697b507304408956fb6c5";
         # Реквизиты для build-info (в tarball'е .git нет → git-ветка не сработает):
-        # 5327 = rev-list --count main на момент пина srcRev.
-        buildNumber = "5327";
-        buildCommit = "c9643aea";
+        # 5354 = rev-list --count main на момент пина srcRev.
+        buildNumber = "5354";
+        buildCommit = "02bc41b1";
       in
       {
         pname = "ik_llama-cpp-vulkan";
-        version = "unstable-2026-11-28";
+        version = "unstable-2026-12-02";
 
         # fetchGit с ref без rev невозможен в pure-mode (flake eval падает:
         # "in pure evaluation mode, 'fetchGit' doesn't fetch unlocked input"),
@@ -24,17 +24,18 @@ self: super: {
           owner = "ikawrakow";
           repo = "ik_llama.cpp";
           rev = srcRev;
-          hash = "sha256-mpfOENA5SeV4oxh4M5nOy6WTZyQMHKL9xLKhhAw4p2Q=";
+          hash = "sha256-wA6T9TtCu5jGG0Ka5EH983LKJIiLgmllnWVFxJuYA84=";
         };
 
         # --print-stats / --no-print-stats / --stats-interval N: тонкий вывод
         # таймингов и периодической статистики пропуска сервером.
-        # ik-llama-json-schema-pattern: разрешить JSON Schema pattern без ^...$
-        # якорей (opencode падал с kimi code 2.7 при tool calling).
+        # ik-llama-json-schema-pattern (pattern без ^...$-якорей) БОЛЬШЕ НЕ НУЖЕН:
+        # upstream a0f285fb "common : translate unanchored JSON schema patterns
+        # to search rules" (#3035) делает то же самое и корректнее. Патч отложен
+        # в ./patches/superseded/ на случай отката апстрима.
         patches = [
           ./patches/ik-llama-stats-interval.patch
           ./patches/ik-llama-fix-vk-host-buffer.patch
-          ./patches/ik-llama-json-schema-pattern.patch
           ./patches/ik-llama-kimi-k3.patch
           ./patches/ik-llama-deepseek41-kimi-fix.patch
           ./patches/ik-llama-deepseek41v-mmproj.patch
