@@ -28,6 +28,7 @@ self: super: {
         ./patches/flectar-mail/0002-disable-flectar-services.patch
         ./patches/flectar-mail/0003-add-tls-cert-policy.patch
         ./patches/flectar-mail/0004-add-tofu-cert-policy-integration.patch
+        ./patches/flectar-mail/0005-add-sort-by-message-size.patch
       ];
 
       nativeBuildInputs = [

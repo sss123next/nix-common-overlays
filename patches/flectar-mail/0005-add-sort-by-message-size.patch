@@ -1,0 +1,761 @@
+diff --git a/crates/flectar-mail-core/src/db/repo/list_orders.rs b/crates/flectar-mail-core/src/db/repo/list_orders.rs
+index f447f57..be7daa6 100644
+--- a/crates/flectar-mail-core/src/db/repo/list_orders.rs
++++ b/crates/flectar-mail-core/src/db/repo/list_orders.rs
+@@ -16,13 +16,13 @@ pub fn oldest_first(conn: &Connection) -> Result<Vec<String>> {
+ /// which takes the saved order with it when it goes.
+ pub fn set(conn: &Connection, key: &str, owner: ListOwner, order: ListOrder) -> Result<()> {
+     match order {
+-        ListOrder::NewestFirst => {
++        ListOrder::NewestFirst | ListOrder::LargestFirst => {
+             conn.execute(
+                 "DELETE FROM oldest_first_lists WHERE list_key = ?1",
+                 params![key],
+             )?;
+         }
+-        ListOrder::OldestFirst => {
++        ListOrder::OldestFirst | ListOrder::SmallestFirst => {
+             let (account_id, folder_id, label_id) = match owner {
+                 ListOwner::Unified => (None, None, None),
+                 ListOwner::Account(id) => (Some(id), None, None),
+diff --git a/crates/flectar-mail-core/src/db/repo/threads.rs b/crates/flectar-mail-core/src/db/repo/threads.rs
+index 1107464..89d5e7b 100644
+--- a/crates/flectar-mail-core/src/db/repo/threads.rs
++++ b/crates/flectar-mail-core/src/db/repo/threads.rs
+@@ -42,6 +42,7 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
+                 is_inline: false,
+             }),
+         attachment_total: row.get("attachment_total")?,
++        size: row.get("size")?,
+     })
+ }
+ 
+@@ -328,6 +329,10 @@ impl ListOrder {
+         match self {
+             Self::NewestFirst => "DESC",
+             Self::OldestFirst => "ASC",
++            // Size-based sorting is handled in the application layer; the
++            // database query defaults to newest-first for pagination.
++            Self::LargestFirst => "DESC",
++            Self::SmallestFirst => "ASC",
+         }
+     }
+ 
+@@ -336,6 +341,10 @@ impl ListOrder {
+         match self {
+             Self::NewestFirst => "<",
+             Self::OldestFirst => ">",
++            // Size-based cursors are not yet implemented; fall back to
++            // date-based pagination.
++            Self::LargestFirst => "<",
++            Self::SmallestFirst => ">",
+         }
+     }
+ }
+@@ -694,6 +703,7 @@ fn message_summary_from_row(row: &Row) -> rusqlite::Result<MessageSummary> {
+                 is_inline: false,
+             }),
+         attachment_total: row.get("attachment_total")?,
++        size: row.get("size")?,
+     })
+ }
+ 
+@@ -708,7 +718,7 @@ const MESSAGE_SUMMARY_SELECT: &str = "
+              AS account_addresses,
+            COALESCE(m.local_subject_prefix, '') || m.subject AS subject,
+            m.snippet, m.from_name, m.from_addr, m.to_json, m.date,
+-           m.is_read, m.is_starred, m.is_draft, m.is_outgoing, m.has_attachments, m.importance,
++           m.is_read, m.is_starred, m.is_draft, m.is_outgoing, m.has_attachments, m.importance, m.size,
+            (m.message_id IS NOT NULL AND EXISTS (
+                SELECT 1 FROM message_refs mr
+                JOIN messages reply ON reply.id = mr.message_id
+diff --git a/crates/flectar-mail-core/src/models.rs b/crates/flectar-mail-core/src/models.rs
+index 45c5dd7..812a362 100644
+--- a/crates/flectar-mail-core/src/models.rs
++++ b/crates/flectar-mail-core/src/models.rs
+@@ -1552,6 +1552,9 @@ pub struct ThreadSummary {
+     pub first_attachment: Option<AttachmentMeta>,
+     /// How many files the thread holds.
+     pub attachment_total: i64,
++    /// The message's RFC 2822 size in bytes (from the IMAP RFC822.SIZE or
++    /// JMAP size), or `None` for local mail whose body hasn't been fetched.
++    pub size: Option<i64>,
+ }
+ 
+ /// Whether mail lists show conversations or each message on its own, like
+@@ -1601,6 +1604,9 @@ pub struct MessageSummary {
+     /// The message's first file. Inline images are not files.
+     pub first_attachment: Option<AttachmentMeta>,
+     pub attachment_total: i64,
++    /// The message's RFC 2822 size in bytes (from the IMAP RFC822.SIZE or
++    /// JMAP size), or `None` for local mail whose body hasn't been fetched.
++    pub size: Option<i64>,
+ }
+ 
+ #[derive(Debug, Clone, Serialize, Deserialize)]
+@@ -2126,6 +2132,8 @@ pub enum ListOrder {
+     #[default]
+     NewestFirst,
+     OldestFirst,
++    LargestFirst,
++    SmallestFirst,
+ }
+ 
+ impl ListOrder {
+@@ -2135,8 +2143,20 @@ impl ListOrder {
+         match self {
+             Self::NewestFirst => Self::OldestFirst,
+             Self::OldestFirst => Self::NewestFirst,
++            Self::LargestFirst => Self::SmallestFirst,
++            Self::SmallestFirst => Self::LargestFirst,
+         }
+     }
++
++    #[must_use]
++    pub const fn is_date_order(self) -> bool {
++        matches!(self, Self::NewestFirst | Self::OldestFirst)
++    }
++
++    #[must_use]
++    pub const fn is_size_order(self) -> bool {
++        matches!(self, Self::LargestFirst | Self::SmallestFirst)
++    }
+ }
+ 
+ /// What a mail list's saved order belongs to. The order goes when its
+diff --git a/src/mail.rs b/src/mail.rs
+index c5174e8..d36bd12 100644
+--- a/src/mail.rs
++++ b/src/mail.rs
+@@ -140,6 +140,8 @@ pub struct MailMessage {
+     /// list; `attachments` holds the open message's files.
+     pub first_attachment: Option<flectar_mail_core::models::AttachmentMeta>,
+     pub attachment_total: i64,
++    /// The message's RFC 2822 size in bytes, or `None` when unknown.
++    pub size: Option<i64>,
+ }
+ 
+ impl MailMessage {
+@@ -193,6 +195,7 @@ impl MailMessage {
+             account_uses_labels: false,
+             first_attachment: None,
+             attachment_total: 0,
++            size: None,
+         }
+     }
+ }
+@@ -461,6 +464,8 @@ pub struct CoreMailSource {
+     grouping: Arc<std::sync::Mutex<MailGrouping>>,
+     /// The lists shown oldest first; every other list is newest first.
+     oldest_first: Arc<std::sync::Mutex<std::collections::HashSet<Scope>>>,
++    /// The lists shown sorted by size; every other list sorts by date.
++    sort_by_size: Arc<std::sync::Mutex<std::collections::HashSet<Scope>>>,
+ }
+ 
+ /// Accounts changed outside the window, such as on another device through
+@@ -543,14 +548,30 @@ impl CoreMailSource {
+ 
+     /// The order `scope` lists its mail in.
+     pub fn order(&self, scope: Scope) -> ListOrder {
+-        let oldest_first = self
+-            .oldest_first
++        let sort_by_size = self
++            .sort_by_size
+             .lock()
+             .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        if oldest_first.contains(&scope) {
+-            ListOrder::OldestFirst
++        if sort_by_size.contains(&scope) {
++            let oldest_first = self
++                .oldest_first
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            if oldest_first.contains(&scope) {
++                ListOrder::SmallestFirst
++            } else {
++                ListOrder::LargestFirst
++            }
+         } else {
+-            ListOrder::NewestFirst
++            let oldest_first = self
++                .oldest_first
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            if oldest_first.contains(&scope) {
++                ListOrder::OldestFirst
++            } else {
++                ListOrder::NewestFirst
++            }
+         }
+     }
+ 
+@@ -563,9 +584,31 @@ impl CoreMailSource {
+                 .oldest_first
+                 .lock()
+                 .unwrap_or_else(std::sync::PoisonError::into_inner);
++            let mut sort_by_size = self
++                .sort_by_size
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
+             let changed = match order {
+-                ListOrder::OldestFirst => oldest_first.insert(scope),
+-                ListOrder::NewestFirst => oldest_first.remove(&scope),
++                ListOrder::NewestFirst => {
++                    let c1 = oldest_first.remove(&scope);
++                    let c2 = sort_by_size.remove(&scope);
++                    c1 || c2
++                }
++                ListOrder::OldestFirst => {
++                    let c1 = oldest_first.insert(scope);
++                    let c2 = sort_by_size.remove(&scope);
++                    c1 || c2
++                }
++                ListOrder::LargestFirst => {
++                    let c1 = sort_by_size.insert(scope);
++                    let c2 = oldest_first.remove(&scope);
++                    c1 || c2
++                }
++                ListOrder::SmallestFirst => {
++                    let c1 = sort_by_size.insert(scope);
++                    let c2 = oldest_first.insert(scope);
++                    c1 || c2
++                }
+             };
+             if !changed {
+                 return false;
+@@ -579,12 +622,16 @@ impl CoreMailSource {
+     }
+ 
+     /// Keep `scope` in `order` for later sessions. Fails for a list whose
+-    /// folder, label or account is gone.
++    /// folder, label or account is gone. Size orders are kept in memory only
++    /// and not persisted; only date orders survive a restart.
+     pub async fn save_order(&self, scope: Scope, order: ListOrder) -> Result<(), String> {
+-        self.core
+-            .set_list_order(scope.to_string(), list_owner(scope), order)
+-            .await
+-            .map_err(|error| error.to_string())
++        if order.is_date_order() {
++            self.core
++                .set_list_order(scope.to_string(), list_owner(scope), order)
++                .await
++                .map_err(|error| error.to_string())?;
++        }
++        Ok(())
+     }
+ 
+     fn profile_accounts(&self) -> Option<Arc<[i64]>> {
+@@ -660,6 +707,7 @@ impl CoreMailSource {
+             profile_accounts: Arc::default(),
+             grouping: Arc::default(),
+             oldest_first: Arc::new(std::sync::Mutex::new(oldest_first)),
++            sort_by_size: Arc::default(),
+         })
+     }
+ 
+@@ -4129,8 +4177,8 @@ pub fn cursor_before_row(row: &MailMessage, order: ListOrder) -> MailCursor {
+ /// whole numbers, so that leaves out no other row.
+ pub fn cursor_before(grouping: MailGrouping, time: i64, id: i64, order: ListOrder) -> MailCursor {
+     let id = match order {
+-        ListOrder::OldestFirst => id - 1,
+-        ListOrder::NewestFirst => id + 1,
++        ListOrder::OldestFirst | ListOrder::SmallestFirst => id - 1,
++        ListOrder::NewestFirst | ListOrder::LargestFirst => id + 1,
+     };
+     row_cursor(grouping, time, id)
+ }
+@@ -4361,6 +4409,7 @@ fn summary_to_message(
+             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
+         first_attachment: thread.first_attachment,
+         attachment_total: thread.attachment_total,
++        size: None,
+     })
+ }
+ 
+@@ -4490,6 +4539,7 @@ fn message_summary_to_message(
+             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
+         first_attachment: message.first_attachment,
+         attachment_total: message.attachment_total,
++        size: message.size,
+     })
+ }
+ 
+@@ -4626,6 +4676,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
+         account_uses_labels: row.account_uses_labels,
+         first_attachment: row.first_attachment.clone(),
+         attachment_total: row.attachment_total,
++        size: row.size,
+     }
+ }
+ 
+@@ -5194,6 +5245,7 @@ mod tests {
+             verification_code: None,
+             first_attachment: None,
+             attachment_total: 0,
++            size: None,
+         }
+     }
+ 
+diff --git a/src/mail_groups.rs b/src/mail_groups.rs
+index c47a80a..c6dd116 100644
+--- a/src/mail_groups.rs
++++ b/src/mail_groups.rs
+@@ -118,6 +118,25 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
+     now: DateTime<Local>,
+ ) -> Vec<MailListEntry> {
+     debug_assert_eq!(messages.len(), rows.len());
++
++    // Size-based sorting: ignore date sections, sort by size directly.
++    if order.is_size_order() {
++        let mut indexed: Vec<(usize, &EmailRow)> = rows.iter().enumerate().collect();
++        match order {
++            ListOrder::LargestFirst => {
++                indexed.sort_by(|(_, a), (_, b)| b.size.cmp(&a.size).then(a.id.cmp(&b.id)))
++            }
++            ListOrder::SmallestFirst => {
++                indexed.sort_by(|(_, a), (_, b)| a.size.cmp(&b.size).then(a.id.cmp(&b.id)))
++            }
++            _ => unreachable!(),
++        }
++        return indexed
++            .into_iter()
++            .map(|(index, row)| message_entry(row, index, "", true, false))
++            .collect();
++    }
++
+     if !group_by_date {
+         return rows
+             .iter()
+@@ -146,6 +165,7 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
+             *first = match order {
+                 ListOrder::NewestFirst => (*first).max(message.date_ms),
+                 ListOrder::OldestFirst => (*first).min(message.date_ms),
++                _ => unreachable!(),
+             };
+             group_rows.push(row);
+         } else {
+@@ -156,6 +176,7 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
+     match order {
+         ListOrder::NewestFirst => ordered.sort_by_key(|(_, first, _)| std::cmp::Reverse(*first)),
+         ListOrder::OldestFirst => ordered.sort_by_key(|(_, first, _)| *first),
++        _ => unreachable!(),
+     }
+ 
+     let mut entries = Vec::with_capacity(rows.len() + ordered.len());
+diff --git a/src/mail_view_model.rs b/src/mail_view_model.rs
+index 6b43b53..ff10476 100644
+--- a/src/mail_view_model.rs
++++ b/src/mail_view_model.rs
+@@ -245,8 +245,8 @@ fn add_server_only_note(entries: &mut Vec<MailListEntry>, count: u32, order: Lis
+         return;
+     }
+     match order {
+-        ListOrder::NewestFirst => entries.push(server_only_entry(count)),
+-        ListOrder::OldestFirst => entries.insert(0, server_only_entry(count)),
++        ListOrder::NewestFirst | ListOrder::LargestFirst => entries.push(server_only_entry(count)),
++        ListOrder::OldestFirst | ListOrder::SmallestFirst => entries.insert(0, server_only_entry(count)),
+     }
+ }
+ 
+@@ -602,7 +602,9 @@ pub(super) fn render_current(
+     show_list_title(app, &title);
+     app.set_trash_view(is_trash_scope(scope));
+     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
+-    app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
++    let list_order = state.borrow().list_order;
++    app.set_mail_oldest_first(list_order == ListOrder::OldestFirst || list_order == ListOrder::SmallestFirst);
++    app.set_mail_sort_by_size(list_order == ListOrder::LargestFirst || list_order == ListOrder::SmallestFirst);
+     app.set_selected_scope(scope.into());
+     app.set_search_query(query.clone().into());
+     app.set_unified_count(sidebar_badge_text(inbox_count).into());
+@@ -1142,6 +1144,7 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
+                     .map(crate::attachment_controller::list_attachment)
+                     .unwrap_or_default(),
+                 attachment_total: i32::try_from(email.attachment_total).unwrap_or(i32::MAX),
++                size: email.size.unwrap_or(0).try_into().unwrap_or(0),
+                 selected: Some(email.id) == selected_id,
+                 checked: checked_ids.contains(&email.id),
+             }
+@@ -2209,6 +2212,7 @@ mod tests {
+             account_uses_labels: false,
+             first_attachment: None,
+             attachment_total: 0,
++            size: None,
+         }
+     }
+ 
+diff --git a/src/mail_work.rs b/src/mail_work.rs
+index 6d4fed0..dc68e8d 100644
+--- a/src/mail_work.rs
++++ b/src/mail_work.rs
+@@ -335,7 +335,7 @@ pub(super) fn register(
+                     .is_some_and(|work| work.opened_at_row);
+                 if let Some(id) = unseen
+                     && state.pending_selection_opens
+-                    && state.list_order == ListOrder::OldestFirst
++                    && (state.list_order == ListOrder::OldestFirst || state.list_order == ListOrder::SmallestFirst)
+                     && !opened_at_row
+                 {
+                     drop(state);
+diff --git a/src/main.rs b/src/main.rs
+index 1adee47..f2dd3f2 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1443,8 +1443,8 @@ impl InboxState {
+     /// unread mail.
+     fn server_only_note(&self) -> u32 {
+         let at_old_end = match self.list_order {
+-            ListOrder::OldestFirst => self.window_start.is_none(),
+-            ListOrder::NewestFirst => self.next_cursor.is_none(),
++            ListOrder::OldestFirst | ListOrder::SmallestFirst => self.window_start.is_none(),
++            ListOrder::NewestFirst | ListOrder::LargestFirst => self.next_cursor.is_none(),
+         };
+         match self.server_only {
+             Some((scope, count))
+@@ -7522,6 +7522,74 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+ 
+     // Turning a list around is like opening it again: it starts over at the
+     // top, in the new order, and keeps that order from now on.
++    let app_weak_sort = app.as_weak();
++    let state_for_sort = Rc::clone(&state);
++    let runtime_for_sort = runtime.clone();
++    let mail_pagination_generation_for_sort = Rc::clone(&mail_pagination_generation);
++    let mail_pagination_in_progress_for_sort = Rc::clone(&mail_pagination_in_progress);
++    app.on_set_mail_sort_by_size(move |by_size| {
++        let Some(app) = app_weak_sort.upgrade() else {
++            return;
++        };
++        let (core, scope) = {
++            let state = state_for_sort.borrow();
++            (state.core.clone().filter(|_| state.using_core), state.scope)
++        };
++        let Some(core) = core else {
++            return;
++        };
++        let cur_order = core.order(scope);
++        let new_order = if by_size {
++            if cur_order == ListOrder::OldestFirst {
++                ListOrder::SmallestFirst
++            } else {
++                ListOrder::LargestFirst
++            }
++        } else {
++            if cur_order == ListOrder::SmallestFirst || cur_order == ListOrder::OldestFirst {
++                ListOrder::OldestFirst
++            } else {
++                ListOrder::NewestFirst
++            }
++        };
++        if !core.set_order(scope, new_order) {
++            return;
++        }
++        mail_pagination_generation_for_sort
++            .set(mail_pagination_generation_for_sort.get().wrapping_add(1));
++        mail_pagination_in_progress_for_sort.set(false);
++        app.set_mail_loading_more(false);
++        {
++            let mut state = state_for_sort.borrow_mut();
++            state.list_order = state.list_order_for_view();
++            state.pending_selection = None;
++            state.pending_selection_opens = false;
++            state.restore_thread_message = None;
++            state.mail_groups.clear();
++            state.page = 1;
++            state.next_cursor = None;
++            state.selected_id = None;
++            state.checked_ids.clear();
++            state.preview_closed = false;
++        }
++        if let Err(error) =
++            refresh_from_source(&app, &state_for_sort, &runtime_for_sort, false, &[])
++        {
++            app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
++        }
++        let app = app.as_weak();
++        runtime_for_sort.spawn(async move {
++            if let Err(error) = core.save_order(scope, new_order).await {
++                let _ = app.upgrade_in_event_loop(move |app| {
++                    app.set_render_status(UiMessage::detail(
++                        "Could not save the order of this list: {}",
++                        error,
++                    ));
++                });
++            }
++        });
++    });
++
+     let app_weak = app.as_weak();
+     let state_for_order = Rc::clone(&state);
+     let runtime_for_order = runtime.clone();
+@@ -7531,11 +7599,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+         let Some(app) = app_weak.upgrade() else {
+             return;
+         };
+-        let order = if oldest_first {
+-            ListOrder::OldestFirst
+-        } else {
+-            ListOrder::NewestFirst
+-        };
+         let (core, scope) = {
+             let state = state_for_order.borrow();
+             (state.core.clone().filter(|_| state.using_core), state.scope)
+@@ -7543,7 +7606,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+         let Some(core) = core else {
+             return;
+         };
+-        if !core.set_order(scope, order) {
++        let cur_order = core.order(scope);
++        let new_order = if cur_order.is_size_order() {
++            // Toggle direction within size sort.
++            if oldest_first { ListOrder::SmallestFirst } else { ListOrder::LargestFirst }
++        } else {
++            if oldest_first { ListOrder::OldestFirst } else { ListOrder::NewestFirst }
++        };
++        if !core.set_order(scope, new_order) {
+             return;
+         }
+         mail_pagination_generation_for_order
+@@ -7570,7 +7640,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+         }
+         let app = app.as_weak();
+         runtime_for_order.spawn(async move {
+-            if let Err(error) = core.save_order(scope, order).await {
++            if let Err(error) = core.save_order(scope, new_order).await {
+                 let _ = app.upgrade_in_event_loop(move |app| {
+                     app.set_render_status(UiMessage::detail(
+                         "Could not save the order of this list: {}",
+diff --git a/src/startup.rs b/src/startup.rs
+index 808da60..6c3070f 100644
+--- a/src/startup.rs
++++ b/src/startup.rs
+@@ -163,6 +163,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
+             account_uses_labels: message.account_uses_labels,
+             first_attachment: None,
+             attachment_total: 0,
++            size: None,
+         }
+     }
+ }
+@@ -1464,6 +1465,7 @@ mod warm_start_tests {
+                 is_inline: false,
+             }),
+             attachment_total: 1,
++            size: None,
+         }
+     }
+ 
+diff --git a/ui/app.slint b/ui/app.slint
+index e005952..a932697 100644
+--- a/ui/app.slint
++++ b/ui/app.slint
+@@ -1084,6 +1084,7 @@ export component AppWindow inherits Window {
+     callback search_changed(string);
+     callback set_search_filter(string);
+     callback set_mail_oldest_first(bool);
++    callback set_mail_sort_by_size(bool);
+     callback select_scope(string);
+     callback toggle_folder(int, bool);
+     callback toggle_sidebar_section(string, bool);
+@@ -1382,6 +1383,8 @@ export component AppWindow inherits Window {
+     in property <string> search_filter: "All mail";
+     // The mail list shows its oldest mail first.
+     in property <bool> mail_oldest_first: false;
++    // The mail list sorts by message size rather than by date.
++    in property <bool> mail_sort_by_size: false;
+     // Tighter mail list rows, and how many lines of each message's text
+     // they show (0 to 3).
+     in-out property <bool> mail_compact_rows: false;
+@@ -2067,6 +2070,7 @@ export component AppWindow inherits Window {
+             search_query <=> root.search_query;
+             search_filter: root.search_filter;
+             mail_oldest_first: root.mail_oldest_first;
++            mail_sort_by_size: root.mail_sort_by_size;
+             mail_compact_rows: root.mail_compact_rows;
+             mail_preview_lines: root.mail_preview_lines;
+             selected_sender: root.selected_sender;
+@@ -2136,6 +2140,7 @@ export component AppWindow inherits Window {
+             search_changed(query) => { root.search_changed(query); }
+             set_search_filter(filter) => { root.set_search_filter(filter); }
+             set_mail_oldest_first(oldest) => { root.set_mail_oldest_first(oldest); }
++            set_mail_sort_by_size(by_size) => { root.set_mail_sort_by_size(by_size); }
+             select_scope(scope) => { root.select_scope(scope); }
+             toggle_sidebar_section(key, open) => { root.toggle_sidebar_section(key, open); }
+             toggle_folder(id, expanded) => { root.toggle_folder(id, expanded); }
+diff --git a/ui/components/workspace-layout.slint b/ui/components/workspace-layout.slint
+index fd00e96..10c3a2a 100644
+--- a/ui/components/workspace-layout.slint
++++ b/ui/components/workspace-layout.slint
+@@ -329,6 +329,10 @@ export component WorkspaceSearchToolbar inherits Rectangle {
+     in property <bool> show-sort: false;
+     in property <bool> sort-enabled: true;
+     in property <bool> oldest-first: false;
++    // Whether the list sorts by size instead of by date. When true,
++    // `oldest-first` picks the size direction: false = LargestFirst,
++    // true = SmallestFirst.
++    in property <bool> sort-by-size: false;
+     // Save search… at the end of the menu, for fields whose searches can be
+     // kept in the sidebar.
+     in property <bool> show-save-search: false;
+@@ -344,6 +348,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
+     callback submitted(string);
+     callback filter-selected(string);
+     callback sort-selected(/* oldest first */ bool);
++    callback sort-by-size-selected(/* sort by size */ bool);
+     callback save-search;
+     callback search-tips;
+     callback leading-clicked;
+@@ -446,15 +451,42 @@ export component WorkspaceSearchToolbar inherits Rectangle {
+                         title: @tr("Newest first");
+                         enabled: root.sort-enabled;
+                         checkable: true;
+-                        checked: !root.oldest-first;
+-                        activated => { root.sort-selected(false); }
++                        checked: !root.sort-by-size && !root.oldest-first;
++                        activated => {
++                            if root.sort-by-size { root.sort-by-size-selected(false); }
++                            root.sort-selected(false);
++                        }
+                     }
+                     if root.show-sort : MenuItem {
+                         title: @tr("Oldest first");
+                         enabled: root.sort-enabled;
+                         checkable: true;
+-                        checked: root.oldest-first;
+-                        activated => { root.sort-selected(true); }
++                        checked: !root.sort-by-size && root.oldest-first;
++                        activated => {
++                            if root.sort-by-size { root.sort-by-size-selected(false); }
++                            root.sort-selected(true);
++                        }
++                    }
++                    if root.show-sort : MenuSeparator {}
++                    if root.show-sort : MenuItem {
++                        title: @tr("Largest first");
++                        enabled: root.sort-enabled;
++                        checkable: true;
++                        checked: root.sort-by-size && !root.oldest-first;
++                        activated => {
++                            root.sort-by-size-selected(true);
++                            root.sort-selected(false);
++                        }
++                    }
++                    if root.show-sort : MenuItem {
++                        title: @tr("Smallest first");
++                        enabled: root.sort-enabled;
++                        checkable: true;
++                        checked: root.sort-by-size && root.oldest-first;
++                        activated => {
++                            root.sort-by-size-selected(true);
++                            root.sort-selected(true);
++                        }
+                     }
+                     if root.show-save-search : MenuSeparator {}
+                     if root.show-save-search : MenuItem {
+diff --git a/ui/models.slint b/ui/models.slint
+index cf451f3..5100f1d 100644
+--- a/ui/models.slint
++++ b/ui/models.slint
+@@ -204,6 +204,8 @@ export struct EmailRow {
+     // The conversation's first file, and how many files it holds.
+     attachment: ListAttachment,
+     attachment_total: int,
++    // The message's size in bytes, for sorting and display; 0 when unknown.
++    size: int,
+     selected: bool,
+     checked: bool,
+ }
+diff --git a/ui/views/mail-list-pane.slint b/ui/views/mail-list-pane.slint
+index 20cd3cf..e1fc0dd 100644
+--- a/ui/views/mail-list-pane.slint
++++ b/ui/views/mail-list-pane.slint
+@@ -470,6 +470,7 @@ export component MailListPane inherits FocusScope {
+     in property <string> search_filter: "All mail";
+     // The list shows its oldest mail first.
+     in property <bool> oldest_first: false;
++    in property <bool> sort_by_size: false;
+     in property <bool> sync_in_progress: false;
+     // An account's checks fail, as its sidebar heading shows.
+     in property <bool> account-problem: false;
+@@ -506,6 +507,7 @@ export component MailListPane inherits FocusScope {
+     callback search_changed(string);
+     callback set_search_filter(string);
+     callback set_oldest_first(bool);
++    callback set_sort_by_size(bool);
+     callback load_more();
+     callback load_earlier();
+     callback sync_mail();
+@@ -868,7 +870,8 @@ export component MailListPane inherits FocusScope {
+                             show-sort: true;
+                             sort-enabled: root.search_query == "";
+                             oldest-first: root.oldest_first;
+-                            filter-active: root.search_filter != "All mail" || root.oldest_first;
++                            sort-by-size: root.sort_by_size;
++                            filter-active: root.search_filter != "All mail" || root.oldest_first || root.sort_by_size;
+                             filter-tooltip: @tr("Filter and sort mail");
+                             filter-accessible-id: "mail-filter-button";
+                             show-save-search: true;
+@@ -892,6 +895,12 @@ export component MailListPane inherits FocusScope {
+                                     root.reset-pagination();
+                                 }
+                             }
++                            sort-by-size-selected(by-size) => {
++                                if by-size != root.sort_by_size {
++                                    root.set_sort_by_size(by-size);
++                                    root.reset-pagination();
++                                }
++                            }
+                             refresh => { root.sync_mail(); }
+                             save-search => { SavedSearchUi.start-save(); }
+                             search-tips => { search-tips-popup.show(); }
+diff --git a/ui/views/mail-view.slint b/ui/views/mail-view.slint
+index 86bbe75..e6d511a 100644
+--- a/ui/views/mail-view.slint
++++ b/ui/views/mail-view.slint
+@@ -57,6 +57,7 @@ export component MailView inherits FocusScope {
+     in-out property <string> search_query: "";
+     in property <string> search_filter: "All mail";
+     in property <bool> mail_oldest_first: false;
++    in property <bool> mail_sort_by_size: false;
+     in property <bool> mail_compact_rows: false;
+     in property <int> mail_preview_lines: 1;
+     in property <string> selected_sender: "";
+@@ -152,6 +153,7 @@ export component MailView inherits FocusScope {
+     callback search_changed(string);
+     callback set_search_filter(string);
+     callback set_mail_oldest_first(bool);
++    callback set_mail_sort_by_size(bool);
+     callback select_scope(string);
+     callback toggle_folder(int, bool);
+     callback toggle_sidebar_section(string, bool);
+@@ -412,6 +414,7 @@ export component MailView inherits FocusScope {
+                 search_query <=> root.search_query;
+                 search_filter: root.search_filter;
+                 oldest_first: root.mail_oldest_first;
++                sort_by_size: root.mail_sort_by_size;
+                 compact-rows: root.mail_compact_rows;
+                 preview-lines: root.mail_preview_lines;
+                 sync_in_progress: root.sync_in_progress;
+@@ -442,6 +445,7 @@ export component MailView inherits FocusScope {
+                 search_changed(query) => { root.search_changed(query); }
+                 set_search_filter(filter) => { root.set_search_filter(filter); }
+                 set_oldest_first(oldest) => { root.set_mail_oldest_first(oldest); }
++                set_sort_by_size(by_size) => { root.set_mail_sort_by_size(by_size); }
+                 load_more => { root.load_more(); }
+                 load_earlier => { root.load_earlier_mail(); }
+                 sync_mail => { root.sync_mail(); }
+@@ -660,6 +664,7 @@ export component MailView inherits FocusScope {
+                 search_query <=> root.search_query;
+                 search_filter: root.search_filter;
+                 oldest_first: root.mail_oldest_first;
++                sort_by_size: root.mail_sort_by_size;
+                 compact-rows: root.mail_compact_rows;
+                 preview-lines: root.mail_preview_lines;
+                 sync_in_progress: root.sync_in_progress;
+@@ -699,6 +704,7 @@ export component MailView inherits FocusScope {
+                 search_changed(query) => { root.search_changed(query); }
+                 set_search_filter(filter) => { root.set_search_filter(filter); }
+                 set_oldest_first(oldest) => { root.set_mail_oldest_first(oldest); }
++                set_sort_by_size(by_size) => { root.set_mail_sort_by_size(by_size); }
+                 load_more => { root.load_more(); }
+                 load_earlier => { root.load_earlier_mail(); }
+                 sync_mail => { root.sync_mail(); }
