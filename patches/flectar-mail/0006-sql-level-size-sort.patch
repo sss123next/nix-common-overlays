@@ -1,0 +1,172 @@
+diff --git a/crates/flectar-mail-core/src/db/repo/threads.rs b/crates/flectar-mail-core/src/db/repo/threads.rs
+index 89d5e7b..4134bc9 100644
+--- a/crates/flectar-mail-core/src/db/repo/threads.rs
++++ b/crates/flectar-mail-core/src/db/repo/threads.rs
+@@ -568,8 +568,9 @@ fn build_filter(
+         let timestamp_parameter = bind.len();
+         bind.push(Box::new(cur.thread_id));
+         let id_parameter = bind.len();
++        let column = args.order.thread_sort_column();
+         where_clauses.push(format!(
+-            "(t.last_message_at, t.id) {} (?{timestamp_parameter}, ?{id_parameter})",
++            "({column}, t.id) {} (?{timestamp_parameter}, ?{id_parameter})",
+             args.order.past()
+         ));
+     }
+@@ -594,7 +595,7 @@ pub fn list(conn: &Connection, args: &ListArgs) -> Result<ThreadPage> {
+     let next_cursor = if threads.len() as i64 > args.limit {
+         threads.truncate(args.limit as usize);
+         threads.last().map(|thread| ThreadCursor {
+-            last_message_at: thread.last_message_at,
++            last_message_at: if args.order.is_size_order() { thread.size.unwrap_or(0) } else { thread.last_message_at },
+             thread_id: thread.id,
+         })
+     } else {
+@@ -609,10 +610,11 @@ pub fn list(conn: &Connection, args: &ListArgs) -> Result<ThreadPage> {
+ fn list_sql(args: &ListArgs) -> (String, Vec<Box<dyn rusqlite::types::ToSql>>) {
+     let (where_sql, bind) = build_filter(args, MailGrouping::Conversations, true);
+     let direction = args.order.direction();
++    let column = args.order.thread_sort_column();
+     (
+         format!(
+             "{SUMMARY_SELECT} {where_sql}
+-             ORDER BY t.last_message_at {direction}, t.id {direction} LIMIT {}",
++             ORDER BY {column} {direction}, t.id {direction} LIMIT {}",
+             args.limit + 1
+         ),
+         bind,
+@@ -764,7 +766,7 @@ pub fn list_messages(
+     let next_cursor = if messages.len() as i64 > args.limit {
+         messages.truncate(args.limit as usize);
+         messages.last().map(|message| MessageCursor {
+-            date: message.date,
++            date: if args.order.is_size_order() { message.size.unwrap_or(0) } else { message.date },
+             message_id: message.id,
+         })
+     } else {
+@@ -781,13 +783,14 @@ fn list_messages_sql(
+     cursor: Option<MessageCursor>,
+ ) -> (String, Vec<Box<dyn rusqlite::types::ToSql>>) {
+     let (mut where_sql, mut bind) = build_filter(args, MailGrouping::Messages, false);
++    let column = args.order.sort_column();
+     if let Some(cursor) = cursor {
+         bind.push(Box::new(cursor.date));
+         let date_parameter = bind.len();
+         bind.push(Box::new(cursor.message_id));
+         let id_parameter = bind.len();
+         let clause = format!(
+-            "(m.date, m.id) {} (?{date_parameter}, ?{id_parameter})",
++            "({column}, m.id) {} (?{date_parameter}, ?{id_parameter})",
+             args.order.past()
+         );
+         where_sql = if where_sql.is_empty() {
+@@ -800,7 +803,7 @@ fn list_messages_sql(
+     (
+         format!(
+             "{MESSAGE_SUMMARY_SELECT} {where_sql}
+-             ORDER BY m.date {direction}, m.id {direction} LIMIT {}",
++             ORDER BY {column} {direction}, m.id {direction} LIMIT {}",
+             args.limit + 1
+         ),
+         bind,
+diff --git a/crates/flectar-mail-core/src/models.rs b/crates/flectar-mail-core/src/models.rs
+index 812a362..0fc6371 100644
+--- a/crates/flectar-mail-core/src/models.rs
++++ b/crates/flectar-mail-core/src/models.rs
+@@ -2157,6 +2157,26 @@ impl ListOrder {
+     pub const fn is_size_order(self) -> bool {
+         matches!(self, Self::LargestFirst | Self::SmallestFirst)
+     }
++
++    /// The SQL sort column for the messages table when listing in this order.
++    #[must_use]
++    pub fn sort_column(self) -> &'static str {
++        if self.is_size_order() {
++            "COALESCE(m.size, 0)"
++        } else {
++            "m.date"
++        }
++    }
++
++    /// The SQL sort column for the threads table when listing in this order.
++    #[must_use]
++    pub fn thread_sort_column(self) -> &'static str {
++        if self.is_size_order() {
++            "COALESCE((SELECT m.size FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC LIMIT 1), 0)"
++        } else {
++            "t.last_message_at"
++        }
++    }
+ }
+ 
+ /// What a mail list's saved order belongs to. The order goes when its
+diff --git a/src/mail.rs b/src/mail.rs
+index d36bd12..9e253d6 100644
+--- a/src/mail.rs
++++ b/src/mail.rs
+@@ -4140,6 +4140,15 @@ fn server_only_folders(scope: Scope, folders: &[FolderInfo]) -> Vec<i64> {
+ }
+ 
+ /// The cursor of a list row: its timeline time and id, in `grouping`.
++/// The sort value for cursor purposes: date_ms for date orders, size for size orders.
++fn cursor_value(row: &MailMessage, order: ListOrder) -> i64 {
++    if order.is_size_order() {
++        row.size.unwrap_or(0)
++    } else {
++        row.date_ms
++    }
++}
++
+ pub fn row_cursor(grouping: MailGrouping, time: i64, id: i64) -> MailCursor {
+     match grouping {
+         MailGrouping::Conversations => MailCursor::Thread(ThreadCursor {
+@@ -4169,7 +4178,13 @@ pub fn cursor_of(row: &MailMessage) -> MailCursor {
+ 
+ /// The cursor a page in `order` reads from to start with a loaded `row`.
+ pub fn cursor_before_row(row: &MailMessage, order: ListOrder) -> MailCursor {
+-    cursor_before(row_grouping(row), row.date_ms, i64::from(row.id), order)
++    cursor_before(row_grouping(row), cursor_value(row, order), i64::from(row.id), order)
++}
++
++/// The cursor of a loaded row for the given order, using the appropriate
++/// sort column (date or size).
++pub fn cursor_of_with_order(row: &MailMessage, order: ListOrder) -> MailCursor {
++    row_cursor(row_grouping(row), cursor_value(row, order), i64::from(row.id))
+ }
+ 
+ /// The cursor a page in `order` reads from to start with the row of `time`
+diff --git a/src/main.rs b/src/main.rs
+index f2dd3f2..b9e7286 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -4088,11 +4088,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+                         update.view_generation,
+                     ) && update.scope == current_scope
+                         && update.query == current_query
+-                        && mail_update_state
+-                            .borrow()
+-                            .messages
+-                            .first()
+-                            .is_some_and(|row| mail::cursor_of(row) == first);
++                        && {
++                            let state = mail_update_state.borrow();
++                            state
++                                .messages
++                                .first()
++                                .is_some_and(|row| {
++                                    mail::cursor_of_with_order(row, state.list_order) == first
++                                })
++                        };
+                     if still_current
+                         && let Err(error) = update.result.map(|page| {
+                             mail_view_model::prepend_mail_page(
+@@ -7821,7 +7825,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+                 state.scope,
+                 state
+                     .window_start
+-                    .and(state.messages.first().map(mail::cursor_of)),
++                    .and(state.messages.first()
++                        .map(|row| mail::cursor_of_with_order(row, state.list_order))),
+             )
+         };
+         let (Some(core), Some(first)) = (core, first) else {
