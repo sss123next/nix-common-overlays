@@ -4,14 +4,14 @@ self: super: {
     with super;
     stdenv.mkDerivation (finalAttrs: rec {
       pname = "qwen-code";
-      version = "0.29.1-unstable-2026-12-02";
+      version = "0.29.4-unstable-2026-12-04";
 
       src = fetchFromGitHub {
         owner = "QwenLM";
         repo = "qwen-code";
-        # main @ 2026-12-02
-        rev = "aeecceaed3bd1c8797d36b15906caf07ee35158f";
-        sha256 = "sha256-8paDFAyzYDlTnqRPveZ3XFzztHo73eM3WH7/9UPFn9w=";
+        # main @ 2026-12-04
+        rev = "cd7089c408d18cf9f313a3d56b0e2a214df36efa";
+        sha256 = "sha256-panxjhqoIMvLbRyCa6vweSw0Fv2YBPtU6bYYQee+tHg=";
       };
 
       # v0.24.x switched from npm to pnpm (pnpm-lock.yaml, lockfileVersion 9):
@@ -40,7 +40,7 @@ self: super: {
         inherit pname version src pnpm;
         pnpmWorkspaces = [ ];
         fetcherVersion = 4;
-        hash = "sha256-JfbT9fvvhrqu7DZtBTtk666/SeslPr7IgNysv0c4Tvk=";
+        hash = "sha256-RC+NaY7ok3asLGQeznn6SBiwwcWgUf0UVz5+MGllKyw=";
       };
 
       # Upstream now sets MAX_DOCUMENT_RUNTIME_BYTES = 2_132_000 (>= our 2_100_000 patch);
