@@ -74,7 +74,7 @@ self: super: {
           # placeholders until recalibrated where they can be built — with a stale declared hash
           # Nix silently reuses an existing store path instead of rebuilding (verified 2026-09).
           outputHash = {
-            "x86_64-linux"   = "sha256-Ti9namtcLCdjVZslc/Gh+ecuSG8ua6SWwI/D9SdmNL0=";
+            "x86_64-linux"   = "sha256-v1IK+O972GmT/FzHSqvXPgJU1JfU3rgc/lmbLJND7Xg=";
             "aarch64-linux"  = "sha256-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=";
             "aarch64-darwin" = "sha256-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=";
             "x86_64-darwin"  = "sha256-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=";
@@ -181,7 +181,7 @@ self: super: {
         runHook preBuild
 
         cd ./packages/cli
-        bun --bun ./script/build.ts --single --skip-install
+        bun --bun ./script/build.ts --single --skip-install --skip-ripgrep
 
         # $out is empty until installPhase, so create the target dir first.
         mkdir -p "$out/share"
