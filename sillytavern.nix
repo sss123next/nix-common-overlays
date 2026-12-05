@@ -2,11 +2,11 @@
 self: super: {
   sillytavern = with super;
     let
-      version = "2026-11-15";
+      version = "2026-11-22";
       src = fetchGit {
         url = "https://github.com/SillyTavern/SillyTavern";
         ref = "staging";
-        rev = "0a85854ee38a8e0123564933713ef773df10975b";
+        rev = "c96a1d0c6a8fccf458591829146f9df4acea4d9f";
       };
 
       # MCP-плагины: пребилт-директория (собраны webpack'ом, сохранены в репо)
@@ -16,7 +16,7 @@ self: super: {
       pname = "sillytavern";
       inherit version src;
 
-      npmDepsHash = "sha256-2TC0leW52d5zT1KHDfiAoXiyPi8lQMTlF68F1BQ23ms=";
+      npmDepsHash = "sha256-Omtre4XA473PrqpW7zZI2SdpEPKFKqH86ISjdCVtnbc=";
 
       nativeBuildInputs = [ makeBinaryWrapper ];
 
