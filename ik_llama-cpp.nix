@@ -7,11 +7,11 @@ self: super: {
       let
         # Пин апстрима: релизных тегов у ik_llama.cpp нет (только стаб t0002),
         # см. research/nix-overlays/git-version-packaging.
-        srcRev = "0ca5f15b31c296215f49ed1f48c98bb59b9382ef";
+        srcRev = "22b378fed090de9fa9e4f74c711e0472be2b97e3";
         # Реквизиты для build-info (в tarball'е .git нет → git-ветка не сработает):
-        # 5376 = rev-list --count main на момент пина srcRev.
-        buildNumber = "5376";
-        buildCommit = "0ca5f15b";
+        # 5379 = rev-list --count main на момент пина srcRev.
+        buildNumber = "5379";
+        buildCommit = "22b378fe";
       in
       {
         pname = "ik_llama-cpp";
@@ -24,7 +24,7 @@ self: super: {
           owner = "ikawrakow";
           repo = "ik_llama.cpp";
           rev = srcRev;
-          hash = "sha256-+4/mTLmZWgrlXBw6v/CSjes5md2qAU/OVGB/tycrOtA=";
+          hash = "sha256-d30D+71dIg0E+94DHXSGwtj7z1tdYqTdn8YoFI/2sQ8=";
         };
 
         # --print-stats / --no-print-stats / --stats-interval N: тонкий вывод
@@ -33,12 +33,20 @@ self: super: {
         # upstream a0f285fb "common : translate unanchored JSON schema patterns
         # to search rules" (#3035) делает то же самое и корректнее. Патч отложен
         # в ./patches/superseded/ на случай отката апстрима.
+        # ik-llama-deepseek41v-mmproj БОЛЬШЕ НЕ НУЖЕН: upstream bb53c60e
+        # "DeepSeek-V4.1: load unsloth GGUFs (ple.* Engram layout, deepseek41v
+        # mmproj)" (#3055) принес PROJECTOR_TYPE_DEEPSEEK41 + build_deepseek41()
+        # (тот же блок [START] ([IMAGE]*w [NEWLINE])*h [END], pad 127, 1024 токена),
+        # плюс алиас "deepseek41v" в clip_projector_type_from_string. Патч отложен
+        # в ./patches/superseded/ на случай отката апстрима.
+        # ik-llama-deepseek41-kimi-fix ужался до kimi-бита (fused_moe_up_gate=false
+        # для KIMI_K3, latent-MoE в build-context, MUL_MAT_ID_FAIL-дамп): ple.*-загрузка
+        # engram и LLM_TENSOR_ENGRAM_GATE/KV теперь нативные (тот же #3055).
         patches = [
           ./patches/ik-llama-stats-interval.patch
           ./patches/ik-llama-kimi-k3.patch
           ./patches/ik-llama-kimi-k3-requires-all.patch
           ./patches/ik-llama-deepseek41-kimi-fix.patch
-          ./patches/ik-llama-deepseek41v-mmproj.patch
         ];
 
 
