@@ -92,7 +92,7 @@ self: super: {
     in
     stdenv.mkDerivation (finalAttrs: {
       pname = "opencode";
-      version = "2.4.3";
+      version = "2.4.4";
 
       __structuredAttrs = true;
       strictDeps = true;
@@ -100,9 +100,9 @@ self: super: {
       src = fetchFromGitHub {
         owner = "anomalyco";
         repo = "opencode";
-        rev = "c31dca429a353902e85e40043813353dafc9be02";
+        rev = "39ae459da6ea03a7bb3af9ff0f2935fa8929c7e2";
 #        ref = "production";
-        hash = "sha256-mpzweLo+hFrDAigN967BgpOkAknwdL1iq9K4J6zcR/Y=";
+        hash = "sha256-DzyE/bATGQIHuWnh+m7/OoLW45W7lAaHLGr0IPj6uuo=";
       };
 
       # The native-fetch-timeout patch has been upstreamed upstream in this rev (174200d):
