@@ -45,6 +45,7 @@ self: super: {
         patches = [
           ./patches/ik-llama-stats-interval.patch
           ./patches/ik-llama-fix-vk-host-buffer.patch
+          ./patches/ik-llama-kv-host-buffer.patch
           ./patches/ik-llama-kimi-k3.patch
           ./patches/ik-llama-deepseek41-kimi-fix.patch
         ];

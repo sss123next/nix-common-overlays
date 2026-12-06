@@ -1,0 +1,34 @@
+Subject: [PATCH] ik : keep un-offloaded KV cache out of the Vulkan host buffer type
+
+llama_kv_cache_init() with offload==false (CPU-only target: -ngl 0, or forced
+after "X backend not available") picked llama_default_buffer_type_cpu(true).
+In Vulkan builds that is ggml_backend_vk_host_buffer_type(), capped at the
+Vulkan suballocation block size (typically 1 GiB), so a single KV tensor
+larger than 1 GiB fails to allocate and kills the load:
+
+  tensor cache_k_l1 is too large to fit in a Vulkan_Host buffer
+  (tensor size: 1572864000, max buffer size: 1073741824)
+  llama_kv_cache_init() failed for 'combined'
+
+The weights path is already fixed by ik-llama-fix-vk-host-buffer.patch; this
+covers the remaining KV cache else-branch. Without offload no KV data is ever
+copied to/from a device, so the plain CPU buffer type is the correct choice
+(same rule as the CUDA/SYCL comment in llama_default_buffer_type_cpu).
+
+Complements ik-llama-fix-vk-host-buffer.patch (weights/buft sites only).
+
+Assisted-by: Qwen3.8 Flash Next (opencode research agent)
+
+--- a/src/llama.cpp
++++ b/src/llama.cpp
+@@ -1394,7 +1394,9 @@ static bool llama_kv_cache_init(
+             }
+         }
+     } else {
+-        buft_layer_count[llama_default_buffer_type_cpu(true)] = n_layer;
++        // no offload: nothing copies KV to/from the GPU, so the host buffer type is not
++        // needed and can be capped (Vulkan: 1 GiB suballocation block) breaking large KV
++        buft_layer_count[ggml_backend_cpu_buffer_type()] = n_layer;
+     }
+ 
+     // create a context for each buffer type
