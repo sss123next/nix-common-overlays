@@ -408,6 +408,134 @@ endif()' \
       # AppImage 7.3.3.6461 и в теге v7.3.0.
       printf '01.08.03.01' > resources/printers/version.txt
 
+      # req_device_move_direction: machine_LED_light_exist=1 принудительно
+      # и ответ всегда отправляется (раньше был только внутри if(preset)).
+      # Пресеты могут не загрузиться из-за пустого system/, из-за чего
+      # find_preset(nullptr) молча ронял весь ответ и LED-блок исчезал.
+      ${super.python312}/bin/python3 << 'PYEOF'
+import sys
+path = 'src/slic3r/GUI/print_manage/App/PrinterMgrView.cpp'
+with open(path) as f:
+    src = f.read()
+
+# 1. Force LED=1 in the initialisation
+src = src.replace(
+    '            int machine_LED_light_exist = 0;',
+    '            int machine_LED_light_exist = 1; // forced ON'
+)
+
+# 2. Move response-sending outside the if(preset) block.
+#    The old_block ends with the closing brace of the if.  The new_block
+#    adds an else (warning), then sends the response unconditionally.
+old_block = (
+    '            Preset*     preset = Slic3r::GUI::wxGetApp().preset_bundle->printers.find_preset(presetName);\n'
+    '            if (preset != nullptr) {\n'
+    '                if(preset->config.has("machine_platform_motion_enable"))\n'
+    '                {\n'
+    '                    const ConfigOption* option = preset->config.option("machine_platform_motion_enable");\n'
+    '                    bool b = option->getBool();\n'
+    '                    direction = b ? 1 : 0;\n'
+    '                }\n'
+    '                if (preset->config.has("support_air_filtration"))\n'
+    '                {\n'
+    '                    const ConfigOption* option = preset->config.option("support_air_filtration");\n'
+    '                    bool b = option->getBool();\n'
+    '                    support_air_filtration = b ? 1 : 0;\n'
+    '                }\n'
+    '                if (preset->config.has("machine_LED_light_exist"))\n'
+    '                {\n'
+    '                    const ConfigOption* option = preset->config.option("machine_LED_light_exist");\n'
+    '                    bool b = option->getBool();\n'
+    '                    machine_LED_light_exist = b ? 1 : 0;\n'
+    '                }\n'
+    '                if (preset->config.has("auxiliary_fan"))\n'
+    '                {\n'
+    '                    const ConfigOption* option = preset->config.option("auxiliary_fan");\n'
+    '                    bool b = option->getBool();\n'
+    '                    auxiliary_fan = b ? 1 : 0;\n'
+    '                }\n'
+    '                if(preset->config.has("machine_ptc_exist"))\n'
+    '                {\n'
+    '                    const ConfigOption* option = preset->config.option("machine_ptc_exist");\n'
+    '                    bool b = option->getBool();\n'
+    '                    machine_ptc_exist     = b ? 1 : 0;\n'
+    '                }\n'
+    '                nlohmann::json commandJson;\n'
+    '                nlohmann::json  dataJson;\n'
+    '                commandJson["command"] = "req_device_move_direction";\n'
+    '                dataJson["direction"]  = direction;\n'
+    '                dataJson["machine_LED_light_exist"]  = machine_LED_light_exist;\n'
+    '                dataJson["auxiliary_fan"]  = auxiliary_fan;\n'
+    '                dataJson["support_air_filtration"]  = support_air_filtration;\n'
+    '                dataJson["machine_ptc_exist"]  = machine_ptc_exist;\n'
+    '                \n'
+    '                dataJson["address"]    = address;\n'
+    '                commandJson["data"]    = dataJson;\n'
+    '                wxString strJS = wxString::Format("window.handleStudioCmd(\'%s\');", commandJson.dump());\n'
+    '                run_script(strJS.ToStdString());\n'
+    '            }\n'
+)
+
+new_block = (
+    '            Preset*     preset = Slic3r::GUI::wxGetApp().preset_bundle->printers.find_preset(presetName);\n'
+    '            if (preset != nullptr) {\n'
+    '                if(preset->config.has("machine_platform_motion_enable"))\n'
+    '                {\n'
+    '                    const ConfigOption* option = preset->config.option("machine_platform_motion_enable");\n'
+    '                    bool b = option->getBool();\n'
+    '                    direction = b ? 1 : 0;\n'
+    '                }\n'
+    '                if (preset->config.has("support_air_filtration"))\n'
+    '                {\n'
+    '                    const ConfigOption* option = preset->config.option("support_air_filtration");\n'
+    '                    bool b = option->getBool();\n'
+    '                    support_air_filtration = b ? 1 : 0;\n'
+    '                }\n'
+    '                if (preset->config.has("machine_LED_light_exist"))\n'
+    '                {\n'
+    '                    const ConfigOption* option = preset->config.option("machine_LED_light_exist");\n'
+    '                    bool b = option->getBool();\n'
+    '                    machine_LED_light_exist = b ? 1 : 0;\n'
+    '                }\n'
+    '                if (preset->config.has("auxiliary_fan"))\n'
+    '                {\n'
+    '                    const ConfigOption* option = preset->config.option("auxiliary_fan");\n'
+    '                    bool b = option->getBool();\n'
+    '                    auxiliary_fan = b ? 1 : 0;\n'
+    '                }\n'
+    '                if(preset->config.has("machine_ptc_exist"))\n'
+    '                {\n'
+    '                    const ConfigOption* option = preset->config.option("machine_ptc_exist");\n'
+    '                    bool b = option->getBool();\n'
+    '                    machine_ptc_exist     = b ? 1 : 0;\n'
+    '                }\n'
+    '            } else {\n'
+    '                BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << ": preset not found: " << presetName;\n'
+    '            }\n'
+    '            // Always send response (moved outside the if)\n'
+    '            {\n'
+    '                nlohmann::json commandJson;\n'
+    '                nlohmann::json  dataJson;\n'
+    '                commandJson["command"] = "req_device_move_direction";\n'
+    '                dataJson["direction"]  = direction;\n'
+    '                dataJson["machine_LED_light_exist"]  = machine_LED_light_exist;\n'
+    '                dataJson["auxiliary_fan"]  = auxiliary_fan;\n'
+    '                dataJson["support_air_filtration"]  = support_air_filtration;\n'
+    '                dataJson["machine_ptc_exist"]  = machine_ptc_exist;\n'
+    '                dataJson["address"]    = address;\n'
+    '                commandJson["data"]    = dataJson;\n'
+    '                wxString strJS = wxString::Format("window.handleStudioCmd(\'%s\');", commandJson.dump());\n'
+    '                run_script(strJS.ToStdString());\n'
+    '            }\n'
+)
+
+assert old_block in src, 'Handler block pattern not found!'
+src = src.replace(old_block, new_block)
+with open(path, 'w') as f:
+    f.write(src)
+print('fix: req_device_move_direction LED=1 + always respond')
+PYEOF
+
       # Device-страница: 1) reqHistory уходит один раз в onMounted, пока принтер
       # ещё не обзавёлся сокетом; 2) после deleteHistory список не перезапраши-
       # вается. Докидываем перезапросы, перехватив WebSocket страницы (в 7.3.3
