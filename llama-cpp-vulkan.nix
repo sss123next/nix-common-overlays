@@ -13,14 +13,14 @@ self: super: {
       src = fetchFromGitHub {
         owner = "ggml-org";
         repo = "llama.cpp";
-        rev = "0bc838c75ca2daedab8791077f954a0b8eff0c15";
-        hash = "sha256-Fm6uIdMBULnqvYhzoskca4trVu4xQD3KQkejN1QWxDw=";
+        rev = "d50776f4637784862e6dc3cffbd3b89f8cf9232c";
+        hash = "sha256-oqhSR/sfnafp7VTGP5oeNohnygYPUL+oNwT/IF9+2xI=";
       };
 
       # Реквизиты для build-info (в tarball'е .git нет → git-ветка не сработает):
-      # 13150 = rev-list --count master на момент пина srcRev.
-      buildNumber = "13150";
-      buildCommit = "0bc838c7";
+      # 13157 = rev-list --count master на момент пина srcRev.
+      buildNumber = "13157";
+      buildCommit = "d50776f4";
 
       # -march=native не использовать: сборка идёт на удалённых билдерах,
       # целевая машина неизвестна. В Nix SOURCE_DATE_EPOCH задан, поэтому
