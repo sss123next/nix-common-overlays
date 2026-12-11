@@ -4,14 +4,14 @@ self: super: {
     with super;
     stdenv.mkDerivation (finalAttrs: rec {
       pname = "qwen-code";
-      version = "0.29.6-unstable-2026-12-08";
+      version = "0.29.9-unstable-2026-12-11";
 
       src = fetchFromGitHub {
         owner = "QwenLM";
         repo = "qwen-code";
-        # main @ 2026-12-08
-        rev = "1dee2245cd3d9231f20f8050801c18e71d480ecf";
-        sha256 = "sha256-Mpk02LbIzKZ3RxmEe+nH3X/em3j6anTb/AgajzcCYHs=";
+        # main @ 2026-12-11
+        rev = "e7da6a4c0fb3ffdd9ea97057e3f1ebafe3850c3d";
+        sha256 = "sha256-CDZFgTXbVkpFydh79hHOYn5iRMXrkksNV3RG//rS60A=";
       };
 
       # v0.24.x switched from npm to pnpm (pnpm-lock.yaml, lockfileVersion 9):
