@@ -26,10 +26,10 @@
      case LLM_ARCH_INKLING2_LOOP:
 --- a/src/llama-arch.h
 +++ b/src/llama-arch.h
-@@ -112,6 +112,7 @@ enum llm_arch {
-     LLM_ARCH_XING4_0,
+@@ -114,6 +114,7 @@ enum llm_arch {
      LLM_ARCH_STEP5,
      LLM_ARCH_INKLING2_LOOP,
+     LLM_ARCH_DORY,
 +    LLM_ARCH_KIMI_K3,
      LLM_ARCH_UNKNOWN,
  };
