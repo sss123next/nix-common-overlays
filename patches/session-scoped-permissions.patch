@@ -1,74 +1,3 @@
-diff --git a/packages/app/src/session/requests/permission-machine.ts b/packages/app/src/session/requests/permission-machine.ts
-index 3a972662..37c99d57 100644
---- a/packages/app/src/session/requests/permission-machine.ts
-+++ b/packages/app/src/session/requests/permission-machine.ts
-@@ -2,7 +2,7 @@ export const PERMISSION_REPLY_TIMEOUT_MS = 15_000
- 
- export const PERMISSION_REPLIED_LIMIT = 256
- 
--export type PermissionDecision = "once" | "always" | "reject"
-+export type PermissionDecision = "once" | "always" | "always_session" | "reject"
- 
- // One permission request's manual reply from the dock. `attempt` advances on each try, so a late failure or timeout
- // from an earlier click cannot move a newer one. `replied` is terminal: an answered request never re-enables or
-diff --git a/packages/app/src/session/requests/session-permission-dock.tsx b/packages/app/src/session/requests/session-permission-dock.tsx
-index 12a90942..77705594 100644
---- a/packages/app/src/session/requests/session-permission-dock.tsx
-+++ b/packages/app/src/session/requests/session-permission-dock.tsx
-@@ -1,7 +1,9 @@
- import { Option, Schema } from "effect"
-+import { createStore } from "solid-js/store"
- import { For, Show } from "solid-js"
- import type { PermissionRequest } from "@opencode/client/promise"
- import { Button } from "@opencode/ui/button"
-+import { Checkbox } from "@opencode/ui/checkbox"
- import { DockPrompt } from "@opencode/session-ui/dock-prompt"
- import { Icon } from "@opencode/ui/icon"
- import { useLanguage } from "@/runtime/i18n/language"
-@@ -13,9 +15,10 @@ const isString = Schema.is(Schema.String)
- export function SessionPermissionDock(props: {
-   request: PermissionRequest
-   responding: boolean
--  onDecide: (response: "once" | "always" | "reject") => void
-+  onDecide: (response: "once" | "always" | "always_session" | "reject") => void
- }) {
-   const language = useLanguage()
-+  const [store, setStore] = createStore({ sessionOnly: false })
- 
-   const toolDescription = () => {
-     const key = `settings.permissions.tool.${props.request.action}.description`
-@@ -56,10 +59,10 @@ export function SessionPermissionDock(props: {
-               <Button
-                 variant="neutral"
-                 size="normal"
--                onClick={() => props.onDecide("always")}
-+                onClick={() => props.onDecide(store.sessionOnly ? "always_session" : "always")}
-                 disabled={props.responding}
-               >
--                {language.t("ui.permission.allowAlways")}
-+                {store.sessionOnly ? `${language.t("ui.permission.allowAlways")} (session)` : language.t("ui.permission.allowAlways")}
-               </Button>
-             </Show>
-             <Button variant="submit" size="normal" onClick={() => props.onDecide("once")} disabled={props.responding}>
-@@ -105,6 +108,18 @@ export function SessionPermissionDock(props: {
-           </div>
-         </div>
-       </Show>
-+
-+      <Show when={props.request.save?.length}>
-+        <div data-slot="permission-row">
-+          <span data-slot="permission-spacer" aria-hidden="true" />
-+          <Checkbox
-+            checked={store.sessionOnly}
-+            onChange={(checked) => setStore("sessionOnly", checked)}
-+          >
-+            Only for this session
-+          </Checkbox>
-+        </div>
-+      </Show>
-     </DockPrompt>
-   )
- }
 diff --git a/packages/cli/src/acp/permission.ts b/packages/cli/src/acp/permission.ts
 index d20be237..a22d7c65 100644
 --- a/packages/cli/src/acp/permission.ts
@@ -148,10 +77,10 @@ index 41887ed9..c5788518 100644
  
  const Asked = ephemeral({ type: "permission.asked", schema: Request.fields })
 diff --git a/packages/tui/src/routes/session/permission.tsx b/packages/tui/src/routes/session/permission.tsx
-index 3618f19e..0733b492 100644
+index b02be521..5d948d37 100644
 --- a/packages/tui/src/routes/session/permission.tsx
 +++ b/packages/tui/src/routes/session/permission.tsx
-@@ -115,6 +115,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
+@@ -116,6 +116,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
    const toast = useToast()
    const [store, setStore] = createStore({
      stage: "permission" as PermissionStage,
@@ -159,7 +88,7 @@ index 3618f19e..0733b492 100644
    })
    const pathFormatter = usePathFormatter()
    const session = createMemo(() => data.session.get(props.request.sessionID))
-@@ -226,6 +227,16 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
+@@ -227,6 +228,16 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
                      <For each={permissionAlwaysLines(props.request)}>
                        {(line, index) => <text fg={index() === 0 ? theme.text.muted : theme.text.base}>{line}</text>}
                      </For>
@@ -176,7 +105,7 @@ index 3618f19e..0733b492 100644
                    </box>
                  </Show>
                )}
-@@ -242,7 +253,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
+@@ -243,7 +254,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
                fullscreen
                onSelect={(option) => {
                  if (option === "always") {
@@ -186,10 +115,10 @@ index 3618f19e..0733b492 100644
                  }
                  if (option === "reject") {
 diff --git a/packages/tui/src/util/permission.ts b/packages/tui/src/util/permission.ts
-index 09d607ff..df798dfd 100644
+index 93309bfb..147a6974 100644
 --- a/packages/tui/src/util/permission.ts
 +++ b/packages/tui/src/util/permission.ts
-@@ -159,9 +159,10 @@ export function permissionAlwaysLines(input: { action: string; save?: ReadonlyAr
+@@ -167,9 +167,10 @@ export function permissionAlwaysLines(input: { action: string; save?: ReadonlyAr
    return ["This will always allow the following patterns for this project.", ...save.map((item) => `- ${item}`)]
  }
  

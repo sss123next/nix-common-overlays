@@ -36,8 +36,6 @@ self: super: {
               --os="${if stdenv.hostPlatform.isLinux then "linux" else "darwin"}" \
               --filter './' \
               --filter './packages/cli' \
-              --filter './packages/desktop' \
-              --filter './packages/app' \
               --frozen-lockfile \
               --ignore-scripts \
               --no-progress
@@ -74,7 +72,7 @@ self: super: {
           # placeholders until recalibrated where they can be built — with a stale declared hash
           # Nix silently reuses an existing store path instead of rebuilding (verified 2026-09).
           outputHash = {
-            "x86_64-linux"   = "GXK5hlIBd1dvp1QLJ2EecATn/bWfMUc38smoL4EIomE=";
+            "x86_64-linux"   = "FsN4wUs//WrStOEJ+5/u7PYCYNK69DvonOa/ynOEm6E=";
             "aarch64-linux"  = "sha256-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=";
             "aarch64-darwin" = "sha256-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=";
             "x86_64-darwin"  = "sha256-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=";
@@ -100,9 +98,9 @@ self: super: {
       src = fetchFromGitHub {
         owner = "anomalyco";
         repo = "opencode";
-        rev = "8c74af269596e4964b8d5551388ee01917bec921";
+        rev = "0a611e9a4f60f8333c0cb438e04b94e58d3f898e";
 #        ref = "production";
-        hash = "sha256-rJ2JWIGIUhblJuhE+1281hT3C0CfmxAU6M04cljN9uk=";
+        hash = "sha256-Tyrn2R7tku/L911FA8G86A2hTdd8CORAEqm+TPcdnLI=";
       };
 
       # The native-fetch-timeout patch has been upstreamed upstream in this rev (174200d):
@@ -114,13 +112,11 @@ self: super: {
         # OPENCODE_RETRY_ATTEMPTS / OPENCODE_TIMEOUT_RETRIES. In v2.1.x the schedule moved out of
         # session/runner/retry.ts into core/src/model-retry.ts; rebased there, applies at offset 0.
         ./patches/opencode-retry-attempts.patch
-        # Web GUI: stop generation on Ctrl+G only. Bare Escape still closes popovers and
-        # cancels queue editing, but no longer aborts a running turn (model.ts keymap command prompt.stop). Offset 0.
-        ./patches/opencode-esc-no-interrupt.patch
         # Add "Allow always (session)" option to permission dialogs. New literal "always_session"
         # in Permission.Reply; when chosen with checkbox "Only for this session" active, rules
         # are saved to session.permissions (row-level, not project-level permission_saved table).
-        # Affects: schema, core, CLI-ACP, TUI, web-app. Offset 0 (rebased on 286beb08).
+        # Affects: schema, core, CLI-ACP, TUI. Offset 0 (rebased on 0a611e9; web-app hunks
+        # dropped: packages/app was deleted upstream, its GUI rewritten as Rust packages/desktop).
         ./patches/session-scoped-permissions.patch
       ];
 
@@ -181,7 +177,9 @@ self: super: {
         runHook preBuild
 
         cd ./packages/cli
-        bun --bun ./script/build.ts --single --skip-install --skip-ripgrep
+        # Upstream's own nix build (0a611e9) skips the web UI: packages/app was deleted from
+        # the repo (rewritten as Rust packages/desktop, not part of the CLI bundle).
+        bun --bun ./script/build.ts --single --skip-install --skip-ripgrep --skip-web-ui
 
         # $out is empty until installPhase, so create the target dir first.
         mkdir -p "$out/share"
