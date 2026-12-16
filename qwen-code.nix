@@ -4,14 +4,14 @@ self: super: {
     with super;
     stdenv.mkDerivation (finalAttrs: rec {
       pname = "qwen-code";
-      version = "0.29.10-unstable-2026-12-13";
+      version = "0.30.3-unstable-2026-12-16";
 
       src = fetchFromGitHub {
         owner = "QwenLM";
         repo = "qwen-code";
-        # main @ 2026-12-13
-        rev = "58e41ceba200ccb9f086fbb6647d65e49d95eda6";
-        sha256 = "sha256-5+fbDwX4jtrQQ6/yrWqVCHWKGOwfMIX8qf6/iDdEDGU=";
+        # main @ 2026-12-16
+        rev = "a72b63cdfa84865b279a49b37c944f456fe495a7";
+        sha256 = "sha256-ORoF3zPhI6YjOCP7HQQCRX6cw57NxP/KZ/zvK5vMO9A=";
       };
 
       # v0.24.x switched from npm to pnpm (pnpm-lock.yaml, lockfileVersion 9):
@@ -40,7 +40,7 @@ self: super: {
         inherit pname version src pnpm;
         pnpmWorkspaces = [ ];
         fetcherVersion = 4;
-        hash = "sha256-N41kGoEZ/q/NeOBZzql7EsCUmMrW0LSlG7i4HQH2FUA=";
+        hash = "sha256-htHT+sSLayU/Qj7BJJM6+Mq0X9wS1cfGg/r3aBrrbso=";
       };
 
       # Upstream now sets MAX_DOCUMENT_RUNTIME_BYTES = 2_132_000 (>= our 2_100_000 patch);
@@ -55,7 +55,6 @@ self: super: {
       # skips the visibilitychange handler unless it is on. Manual recap is untouched.
       # Drop when upstream gates the effect on the setting instead of the capability.
       patches = [
-        ./patches/qwen-code-web-shell-autorecap.patch
         # Honour $SHELL in getShellConfiguration() so that setting SHELL to
         # sandbox-shell (cgroup + bwrap isolation) takes effect for the Shell tool.
         ./patches/qwen-code-shell-utils.patch
