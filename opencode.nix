@@ -72,7 +72,7 @@ self: super: {
           # placeholders until recalibrated where they can be built — with a stale declared hash
           # Nix silently reuses an existing store path instead of rebuilding (verified 2026-09).
           outputHash = {
-            "x86_64-linux"   = "FsN4wUs//WrStOEJ+5/u7PYCYNK69DvonOa/ynOEm6E=";
+            "x86_64-linux"   = "sEpEq1jjM71fbwWG5+zAj7if8V97k7hrPAZiTOAGBcA=";
             "aarch64-linux"  = "sha256-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=";
             "aarch64-darwin" = "sha256-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=";
             "x86_64-darwin"  = "sha256-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=";
@@ -98,9 +98,9 @@ self: super: {
       src = fetchFromGitHub {
         owner = "anomalyco";
         repo = "opencode";
-        rev = "0a611e9a4f60f8333c0cb438e04b94e58d3f898e";
+        rev = "bd7edc7f0b6dd3aed4381e21f6829e59b0333231";
 #        ref = "production";
-        hash = "sha256-Tyrn2R7tku/L911FA8G86A2hTdd8CORAEqm+TPcdnLI=";
+        hash = "sha256-xvmAmZkoQMkvqR6wl3AWagxeEhNfktIPqMUyBqzV8ks=";
       };
 
       # The native-fetch-timeout patch has been upstreamed upstream in this rev (174200d):
