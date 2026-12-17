@@ -571,6 +571,31 @@ in {
     };
   });
 
+  # Minimal stub for headless builds: a static HTML page showing the server is up.
+  # The real web UI (opencode-web-ui) is preferred; this is only used when the Rust
+  # WASM build is skipped.
+  opencode-web-assets-stub = stdenvNoCC.mkDerivation {
+    pname = "opencode-web-assets-stub";
+    version = "0";
+    src = null;
+    dontUnpack = true;
+    buildPhase = ''
+      mkdir -p "$out"
+      printf '\x00asm\x01\x00\x00\x00' > "$out/app_bg.wasm"
+      printf '// The web app is embedded in index.html\n' > "$out/app.js"
+      printf '// Minimal boot.js — the app loads from index.html directly\n' > "$out/boot.js"
+      cat > "$out/index.html" << 'HTML'
+      <!DOCTYPE html>
+      <html lang="en">
+      <head><meta charset="UTF-8"><title>OpenCode</title></head>
+      <body><p>OpenCode server is running.</p></body>
+      </html>
+      HTML
+    '';
+    installPhase = "cp -r . $out";
+    meta.description = "Minimal stub web UI for OpenCode CLI (fallback when WASM build is unavailable)";
+  };
+
   # ── Web UI bundle (WASM) ──
   opencode-web-ui = rustPlatform.buildRustPackage (finalAttrs: {
     pname = "opencode-web-ui";
@@ -753,7 +778,7 @@ in {
         export OPENCODE_WEB_DIR=${self.opencode-web-ui}
       else
         echo "WARNING: opencode-web-ui not available, using minimal stub"
-        export OPENCODE_WEB_DIR=${./opencode-web-assets}
+        export OPENCODE_WEB_DIR=${self.opencode-web-assets-stub}
       fi
 
       bun --bun ./script/build.ts --single --skip-install --skip-ripgrep
