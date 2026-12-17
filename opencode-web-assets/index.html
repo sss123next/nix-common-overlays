@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OpenCode</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0d1117; color: #c9d1d9; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
+  .container { max-width: 520px; width: 100%; padding: 2rem; }
+  h1 { font-size: 1.5rem; font-weight: 600; margin-bottom: 0.5rem; color: #f0f6fc; }
+  p { color: #8b949e; margin-bottom: 1.5rem; line-height: 1.5; }
+  .card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 1.5rem; margin-bottom: 1rem; }
+  label { display: block; font-size: 0.875rem; font-weight: 500; margin-bottom: 0.5rem; color: #c9d1d9; }
+  input[type="password"] { width: 100%; padding: 0.5rem 0.75rem; background: #0d1117; border: 1px solid #30363d; border-radius: 6px; color: #c9d1d9; font-size: 0.875rem; outline: none; }
+  input[type="password"]:focus { border-color: #58a6ff; }
+  button { display: inline-flex; align-items: center; padding: 0.5rem 1rem; font-size: 0.875rem; font-weight: 500; border-radius: 6px; border: 1px solid rgba(240,246,252,0.1); background: #238636; color: #fff; cursor: pointer; }
+  button:hover { background: #2ea043; }
+  .error { color: #f85149; font-size: 0.875rem; margin-top: 0.5rem; }
+  .info { font-size: 0.875rem; }
+  .info dt { color: #8b949e; margin-top: 0.75rem; }
+  .info dd { color: #f0f6fc; margin-top: 0.25rem; word-break: break-all; }
+  .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 0.5rem; }
+  .status-dot.on { background: #3fb950; }
+  .status-dot.off { background: #f85149; }
+  .hidden { display: none; }
+  pre { background: #0d1117; border: 1px solid #30363d; border-radius: 6px; padding: 0.75rem; font-size: 0.75rem; overflow-x: auto; margin-top: 0.5rem; }
+  a { color: #58a6ff; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>OpenCode</h1>
+  <p>The open source coding agent — server is running.</p>
+
+  <div id="login-card" class="card">
+    <label for="password">Server Password</label>
+    <input type="password" id="password" placeholder="Enter server password" autocomplete="current-password">
+    <div style="margin-top: 0.75rem;"><button id="login-btn">Connect</button></div>
+    <div id="login-error" class="error hidden"></div>
+  </div>
+
+  <div id="info-card" class="card hidden">
+    <div class="info">
+      <dl>
+        <dt>Status</dt>
+        <dd><span class="status-dot on"></span>Connected</dd>
+        <dt>Version</dt>
+        <dd id="info-version">—</dd>
+        <dt>Hostname</dt>
+        <dd id="info-hostname">—</dd>
+        <dt>Server URL</dt>
+        <dd id="info-url">—</dd>
+        <dt id="pair-row" class="hidden">Pairing</dt>
+        <dd id="pair-url" class="hidden"></dd>
+      </dl>
+    </div>
+    <div style="margin-top: 1rem;"><button id="disconnect-btn">Disconnect</button></div>
+  </div>
+
+  <div id="loading" class="card hidden"><p>Connecting…</p></div>
+</div>
+
+<script>
+let baseUrl = window.location.origin;
+let auth = '';
+
+async function api(path, opts = {}) {
+  const res = await fetch(baseUrl + path, {
+    headers: { ...(auth ? { 'Authorization': 'Basic ' + btoa('opencode:' + auth) } : {}), ...opts.headers },
+    ...opts,
+  });
+  if (!res.ok) {
+    if (res.status === 401) throw new Error('Authentication required');
+    const text = await res.text().catch(() => '');
+    throw new Error(text || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+async function login() {
+  const pw = document.getElementById('password').value;
+  if (!pw) { showError('Enter a password'); return; }
+  auth = pw;
+  showLoading();
+  try {
+    const info = await api('/api/info');
+    auth = pw;
+    showInfo(info);
+  } catch (e) {
+    auth = '';
+    showError(e.message.includes('401') ? 'Wrong password' : e.message);
+    showLogin();
+  }
+}
+
+function showError(msg) {
+  const el = document.getElementById('login-error');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+}
+
+function showLoading() {
+  document.getElementById('login-card').classList.add('hidden');
+  document.getElementById('info-card').classList.add('hidden');
+  document.getElementById('loading').classList.remove('hidden');
+}
+
+function showLogin() {
+  document.getElementById('login-card').classList.remove('hidden');
+  document.getElementById('info-card').classList.add('hidden');
+  document.getElementById('loading').classList.add('hidden');
+}
+
+function showInfo(info) {
+  document.getElementById('info-version').textContent = info.version || '—';
+  document.getElementById('info-hostname').textContent = info.hostname || '—';
+  const urls = info.urls || [];
+  document.getElementById('info-url').textContent = urls[0] || '—';
+  
+  // Show pair info if available
+  if (urls.length > 0) {
+    // Try to get a pair URL
+    fetchPairUrl();
+  }
+  
+  document.getElementById('login-card').classList.add('hidden');
+  document.getElementById('loading').classList.add('hidden');
+  document.getElementById('info-card').classList.remove('hidden');
+}
+
+async function fetchPairUrl() {
+  try {
+    // opencode pair generates a URL; we try to read it from /api/auth/pair or similar
+    // For now, show a hint about using the CLI
+    document.getElementById('pair-row').classList.remove('hidden');
+    document.getElementById('pair-url').classList.remove('hidden');
+    document.getElementById('pair-url').innerHTML = 'Run <code>opencode pair</code> in the terminal, or connect with <code>opencode --server ' + baseUrl + '</code>';
+  } catch (e) {
+    // ignore
+  }
+}
+
+document.getElementById('login-btn').addEventListener('click', login);
+document.getElementById('password').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });
+document.getElementById('disconnect-btn').addEventListener('click', () => { auth = ''; showLogin(); document.getElementById('password').value = ''; });
+
+// Check if already authenticated (session cookie)
+(async function() {
+  try {
+    const info = await api('/api/info');
+    if (info && info.version) { showInfo(info); }
+  } catch (e) { /* not authenticated */ }
+})();
+</script>
+</body>
+</html>
