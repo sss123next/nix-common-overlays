@@ -16,8 +16,8 @@ self: super: let
   opencodeSrc = fetchFromGitHub {
     owner = "anomalyco";
     repo = "opencode";
-    rev = "bd7edc7f0b6dd3aed4381e21f6829e59b0333231";
-    hash = "sha256-xvmAmZkoQMkvqR6wl3AWagxeEhNfktIPqMUyBqzV8ks=";
+    rev = "fea9597acb7a5ec6ca2ad7bd94bbda9e5e30da93";
+    hash = "sha256-mjkLSR29RUguDMJPjNnp/lYyBhDUwOzxqbZfRW/DeTw=";
   };
 
   desktopSrc = lib.cleanSource (opencodeSrc + "/packages/desktop");
@@ -33,8 +33,8 @@ self: super: let
       # Override/update cargoGit hashes that differ between upstream hashes.json
       # and the current Cargo.lock (which may be ahead of the pinned rev).
       cargoGit = (base.cargoGit or {}) // {
-        "https://github.com/anomalyco/rune#979e013df78e6d735e93a76376e48c7a0855da20" =
-          "sha256-jvzETk9XaLcoyZKBkcTHtSBE/tkOri/N5u8uZlhMNAQ=";
+        "https://github.com/anomalyco/rune#45846cd6606dc68f622a4d9928da9faf35ce668b" =
+          "sha256-PTKJPIlUTqErMVkvq7SyJq+1iEUfp0N4p8rkR5uPE8Y=";
       };
     };
 
