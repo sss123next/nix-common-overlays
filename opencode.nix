@@ -16,8 +16,8 @@ self: super: let
   opencodeSrc = fetchFromGitHub {
     owner = "anomalyco";
     repo = "opencode";
-    rev = "297acbc9a6fc51a54fa0cf38cca8b8b9f32c52ba";
-    hash = "sha256-XTtVp5x2kJjqYCzBJsiAxLC+8tdUoMtc7BSPhLkGI6w=";
+    rev = "0436d6e0d29af5f9d59bfc3c8ae1d6d0d27aabee";
+    hash = "sha256-YkaIHxCfMdMinaRYX0fgT7RrJpeC8LlJZcgVeHw+Z8s=";
   };
 
   # Upstream's own version source (nix/node_modules.nix reads the same file), so a
@@ -41,9 +41,18 @@ self: super: let
       # Override/update cargoGit hashes that differ between upstream hashes.json
       # and the current Cargo.lock (which may be ahead of the pinned rev).
       cargoGit = (base.cargoGit or {}) // {
-        "https://github.com/anomalyco/rune#7274888ee3ce0cceea409d66ffc70ce7ab9bbdfd" =
-          "sha256-+Eln9o9mEiad+d1TLt8SNC73b9iFsY5zf7zvEueNMxk=";
+        # Upstream hashes.json at 0436d6e0 has stale revs for both rune and
+        # psychoscript — the CI bot (bot-nix-hashes.yml) hasn't caught up with
+        # the Cargo.lock.  Provide the correct hashes here until upstream fixes.
+        "https://github.com/anomalyco/rune#270b48787271918a6585bd5179a16da100c845a4" =
+          "sha256-0rKkskE63z27uKbWP/BocmXZ+QGpLaLtsL2j4C5yogs=";
+        "https://github.com/anomalyco/psychoscript#8e22e3f360341c831c7483b6fa3589da310fd180" =
+          "sha256-uTNGxrulqKNyjryYfWK0Aqg3l8W+ufcFyt++iOaTYrM=";
       };
+      # ghosttyVtZigCache: the CI bot at 0436d6e0 computed a wrong hash; the
+      # actual output (same GHOSTTY_COMMIT = 83fb956, same ZIG 0.17.0, same
+      # zig package set) is the old value.  Keep it until upstream fixes.
+      ghosttyVtZigCache = "sha256-y2rVtQNyNovGNcPzuRkxsMcp4ddwZ3h0JjVjWptTP60=";
     };
 
   # ── Desktop/web build infrastructure (adapted from upstream nix/desktop.nix) ──
@@ -328,7 +337,7 @@ self: super: let
       outputHash = hash;
     };
 
-  ghosttyVtZigCache = mkGhosttyVtZigCache "sha256-y2rVtQNyNovGNcPzuRkxsMcp4ddwZ3h0JjVjWptTP60=";
+  ghosttyVtZigCache = mkGhosttyVtZigCache (desktopHashes.ghosttyVtZigCache or lib.fakeHash);
 
   # ── Git dependency handling for Cargo ──
 
