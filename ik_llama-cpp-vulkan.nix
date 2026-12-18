@@ -7,15 +7,15 @@ self: super: {
       let
         # Пин апстрима: релизных тегов у ik_llama.cpp нет (только стаб t0002),
         # см. research/nix-overlays/git-version-packaging.
-        srcRev = "bc40f75d218eaf8f4256ed5f8d9b87120e8ecb1b";
+        srcRev = "91c0fc1397ad572b83b0e64a5a3e361e4ab398e5";
         # Реквизиты для build-info (в tarball'е .git нет → git-ветка не сработает):
-        # 5427 = rev-list --count main на момент пина srcRev.
-        buildNumber = "5427";
-        buildCommit = "bc40f75d";
+        # 5464 = rev-list --count main на момент пина srcRev.
+        buildNumber = "5464";
+        buildCommit = "91c0fc13";
       in
       {
         pname = "ik_llama-cpp-vulkan";
-        version = "unstable-2026-12-13";
+        version = "unstable-2026-12-18";
 
         # fetchGit с ref без rev невозможен в pure-mode (flake eval падает:
         # "in pure evaluation mode, 'fetchGit' doesn't fetch unlocked input"),
@@ -24,7 +24,7 @@ self: super: {
           owner = "ikawrakow";
           repo = "ik_llama.cpp";
           rev = srcRev;
-          hash = "sha256-+j/HnTsXcfm9GL/STu9IYXpdR8/Y/2IR6AoHFaeVt6Q=";
+          hash = "sha256-D4Kt3DmkqHWySy8DeYn3geoEGHUp8AtaRuH5cm0WGos=";
         };
 
         # --print-stats / --no-print-stats / --stats-interval N: тонкий вывод
@@ -39,6 +39,8 @@ self: super: {
         # (тот же блок [START] ([IMAGE]*w [NEWLINE])*h [END], pad 127, 1024 токена),
         # плюс алиас "deepseek41v" в clip_projector_type_from_string. Патч отложен
         # в ./patches/superseded/ на случай отката апстрима.
+        # ik-llama-kimi-k3.patch удалён (superseded): апстрим 03a2ac05 принёс
+        # нативную Kimi-K3 (arch, kv, tensor enums, build-context, hparams, model).
         # ik-llama-deepseek41-kimi-fix ужался до kimi-бита (fused_moe_up_gate=false
         # для KIMI_K3, latent-MoE в build-context, MUL_MAT_ID_FAIL-дамп): ple.*-загрузка
         # engram и LLM_TENSOR_ENGRAM_GATE/KV теперь нативные (тот же #3055).
@@ -46,14 +48,11 @@ self: super: {
           ./patches/ik-llama-stats-interval.patch
           ./patches/ik-llama-fix-vk-host-buffer.patch
           ./patches/ik-llama-kv-host-buffer.patch
-          ./patches/ik-llama-kimi-k3.patch
           ./patches/ik-llama-deepseek41-kimi-fix.patch
         ];
 
-        # Build includes build_kimi_k3.cpp from patches
-        prePatch = ''
-          cp ${./patches/build_kimi_k3.cpp} src/graphs/build_kimi_k3.cpp
-        '';
+        # build_kimi_k3.cpp теперь нативный в апстриме (03a2ac05)
+        # prePatch и добавление в CMakeLists.txt удалены.
 
         # Базовый уровень инструкций — AVX2. -march=native не использовать:
         # сборка идёт на удалённых билдерах, целевая машина неизвестна.
@@ -88,9 +87,7 @@ self: super: {
             --replace-fail 'set(BUILD_COMMIT "unknown")' \
               'set(BUILD_COMMIT "${buildCommit}")'
 
-          # build_kimi_k3.cpp копируется prePatch, но CMakeLists.txt
-          # перечисляет графы явно — добавляем в список.
-          sed -i '/graphs\/build_spark2_5.cpp/a\            graphs\/build_kimi_k3.cpp' src/CMakeLists.txt
+          # build_kimi_k3.cpp уже в CMakeLists.txt нативного апстрима.
         '';
 
         cmakeFlags = with self.lib; [

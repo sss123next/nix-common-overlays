@@ -3,20 +3,21 @@ self: super: {
   shaderc_my =
     with super;
     let
+      # Версии из ggml-org/llama.cpp sources.json (vulkan: compile shaders on demand with shaderc)
       glslang = fetchGit {
         url = "https://github.com/KhronosGroup/glslang";
         ref = "main";
-        rev = "963588074b26326ff0426c8953c1235213309bdb";
+        rev = "e1b562a8bed273a02f30b59b66a5d499793cede5";
       };
       spirv-tools = fetchGit {
         url = "https://github.com/KhronosGroup/SPIRV-Tools";
         ref = "main";
-        rev = "66fe610946a6d98169f8ebe9ca483f64c4009fa5";
+        rev = "ef96ed763b43b59b33b31b362f09a02b729fa1c9";
       };
       spirv-headers = fetchGit {
         url = "https://github.com/KhronosGroup/SPIRV-Headers";
         ref = "main";
-        rev = "c9aad99f9276817f18f72a4696239237c83cb775";
+        rev = "04fd3caa1e8267e4d95c806cad901181728e1006";
       };
     in
     stdenv.mkDerivation {
@@ -33,7 +34,7 @@ self: super: {
       src = fetchGit {
         url = "https://github.com/google/shaderc";
         ref = "main";
-        rev = "3362e24c42ab5bf7ad32c0fec64b0a0ddeb2fda1";
+        rev = "b64fd42c4a2a9d501c47aca5d3571f7673a5e9cc";
       };
 
       postPatch = ''

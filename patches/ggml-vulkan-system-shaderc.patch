@@ -1,0 +1,37 @@
+--- a/ggml/src/ggml-vulkan/CMakeLists.txt
++++ b/ggml/src/ggml-vulkan/CMakeLists.txt
+@@ -15,8 +15,32 @@
+     string(APPEND CMAKE_CXX_FLAGS " -D_ITERATOR_DEBUG_LEVEL=0")
+ endif()
+ 
+-include(cmake/shaderc.cmake)
+-ggml_vk_add_shaderc()
++# Use system shaderc (FetchContent/ExternalProject not available in Nix sandbox).
++if (NOT TARGET ggml-vulkan::shaderc)
++    find_package(PkgConfig QUIET)
++    if (PkgConfig_FOUND)
++        pkg_check_modules(SHADERC QUIET IMPORTED_TARGET shaderc)
++        if (NOT SHADERC_FOUND)
++            pkg_check_modules(SHADERC QUIET IMPORTED_TARGET shaderc_combined)
++        endif()
++        if (SHADERC_FOUND)
++            add_library(ggml-vulkan::shaderc ALIAS PkgConfig::SHADERC)
++        endif()
++    endif()
++    if (NOT TARGET ggml-vulkan::shaderc)
++        find_library(SHADERC_LIB shaderc_shared shaderc_combined)
++        find_path(SHADERC_INCLUDE_DIR shaderc/shaderc.h)
++        if (SHADERC_LIB AND SHADERC_INCLUDE_DIR)
++            add_library(ggml-vulkan::shaderc UNKNOWN IMPORTED)
++            set_target_properties(ggml-vulkan::shaderc PROPERTIES
++                IMPORTED_LOCATION "${SHADERC_LIB}"
++                INTERFACE_INCLUDE_DIRECTORIES "${SHADERC_INCLUDE_DIR}")
++        endif()
++    endif()
++    if (NOT TARGET ggml-vulkan::shaderc)
++        message(FATAL_ERROR "System shaderc not found. Install shaderc or set GGML_VULKAN_SHADERC_SOURCE_DIR.")
++    endif()
++endif()
+ 
+ if (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+     # Parallel build object files

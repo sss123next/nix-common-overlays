@@ -4,7 +4,7 @@ self: super: {
     with super;
     stdenv.mkDerivation (finalAttrs: {
       pname = "llama-cpp-vulkan";
-      version = "unstable-2026-12-13";
+      version = "unstable-2026-12-18";
 
       # fetchGit с ref без rev невозможен в pure-mode (flake eval падает:
       # "in pure evaluation mode, 'fetchGit' doesn't fetch unlocked input"),
@@ -13,14 +13,14 @@ self: super: {
       src = fetchFromGitHub {
         owner = "ggml-org";
         repo = "llama.cpp";
-        rev = "e68935ee8bf472222daf5508688dc2f6d059138f";
-        hash = "sha256-YWICS+k2hTOu9d6GCeg50eWUTKjaRdVJIpiC8jo50AM=";
+        rev = "80ca635e13fe0baadbb82861e5937b0400ce7ba2";
+        hash = "sha256-x/qu7+vXvrTqP8SKnPCF+fCNRUmPcY9SwputnRoBsQo=";
       };
 
       # Реквизиты для build-info (в tarball'е .git нет → git-ветка не сработает):
-      # 13245 = rev-list --count master на момент пина srcRev.
-      buildNumber = "13245";
-      buildCommit = "e68935ee";
+      # 13444 = rev-list --count master на момент пина srcRev.
+      buildNumber = "13444";
+      buildCommit = "80ca635e";
 
       # -march=native не использовать: сборка идёт на удалённых билдерах,
       # целевая машина неизвестна. В Nix SOURCE_DATE_EPOCH задан, поэтому
@@ -45,6 +45,13 @@ self: super: {
         # (find_package(Vulkan COMPONENTS glslc REQUIRED)). Через self:
         # оверлей свой, в super его ещё нет.
         self.shaderc_my
+      ];
+
+      patches = [
+        # llama.cpp 80ca635e (d6d4bb970) перевёл Vulkan-шейдеры на runtime-компиляцию
+        # через встроенный shaderc (FetchContent/ExternalProject). В песочнице Nix
+        # сеть недоступна; патч заменяет сборку shaderc на поиск системного.
+        ./patches/ggml-vulkan-system-shaderc.patch
       ];
 
       cmakeFlags = with self.lib; [
