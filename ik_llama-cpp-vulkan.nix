@@ -7,11 +7,11 @@ self: super: {
       let
         # Пин апстрима: релизных тегов у ik_llama.cpp нет (только стаб t0002),
         # см. research/nix-overlays/git-version-packaging.
-        srcRev = "91c0fc1397ad572b83b0e64a5a3e361e4ab398e5";
+        srcRev = "d3d432da88ac67a9a16b1d7be8ed7da0b85e319b";
         # Реквизиты для build-info (в tarball'е .git нет → git-ветка не сработает):
-        # 5464 = rev-list --count main на момент пина srcRev.
-        buildNumber = "5464";
-        buildCommit = "91c0fc13";
+        # 5470 = rev-list --count main на момент пина srcRev.
+        buildNumber = "5470";
+        buildCommit = "d3d432da";
       in
       {
         pname = "ik_llama-cpp-vulkan";
@@ -24,7 +24,7 @@ self: super: {
           owner = "ikawrakow";
           repo = "ik_llama.cpp";
           rev = srcRev;
-          hash = "sha256-D4Kt3DmkqHWySy8DeYn3geoEGHUp8AtaRuH5cm0WGos=";
+          hash = "sha256-uq8GhITAWbXFuG4uD9vCM9mAfIkomiTeEx+okxju7yE=";
         };
 
         # --print-stats / --no-print-stats / --stats-interval N: тонкий вывод
