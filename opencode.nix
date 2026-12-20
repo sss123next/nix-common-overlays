@@ -16,8 +16,8 @@ self: super: let
   opencodeSrc = fetchFromGitHub {
     owner = "anomalyco";
     repo = "opencode";
-    rev = "0436d6e0d29af5f9d59bfc3c8ae1d6d0d27aabee";
-    hash = "sha256-YkaIHxCfMdMinaRYX0fgT7RrJpeC8LlJZcgVeHw+Z8s=";
+    rev = "224ee6e2b793f63aec5e52a31f3a96ae7349a738";
+    hash = "sha256-L2r5nwLyyIMMb2M4W5a0b11kJQflG7gr/rosnprJfbw=";
   };
 
   # Upstream's own version source (nix/node_modules.nix reads the same file), so a
@@ -41,17 +41,16 @@ self: super: let
       # Override/update cargoGit hashes that differ between upstream hashes.json
       # and the current Cargo.lock (which may be ahead of the pinned rev).
       cargoGit = (base.cargoGit or {}) // {
-        # Upstream hashes.json at 0436d6e0 has stale revs for both rune and
-        # psychoscript — the CI bot (bot-nix-hashes.yml) hasn't caught up with
-        # the Cargo.lock.  Provide the correct hashes here until upstream fixes.
-        "https://github.com/anomalyco/rune#270b48787271918a6585bd5179a16da100c845a4" =
-          "sha256-0rKkskE63z27uKbWP/BocmXZ+QGpLaLtsL2j4C5yogs=";
-        "https://github.com/anomalyco/psychoscript#8e22e3f360341c831c7483b6fa3589da310fd180" =
-          "sha256-uTNGxrulqKNyjryYfWK0Aqg3l8W+ufcFyt++iOaTYrM=";
+        # Upstream hashes.json at 224ee6e2 lists rune#974a6c17 but Cargo.lock
+        # pins 0e644dd1 — the CI bot (bot-nix-hashes.yml) is again behind the
+        # lockfile.  Provide the correct hash until upstream catches up.
+        # (psychoscript@8e22e3f3 is finally correct in hashes.json itself.)
+        "https://github.com/anomalyco/rune#0e644dd1010392233fd88222abcb7eefeab5882f" =
+          "sha256-e6174Q9E/3PCxwGvOP/sNSSOghXwI//DQ3gvXOCuOfY=";
       };
-      # ghosttyVtZigCache: the CI bot at 0436d6e0 computed a wrong hash; the
-      # actual output (same GHOSTTY_COMMIT = 83fb956, same ZIG 0.17.0, same
-      # zig package set) is the old value.  Keep it until upstream fixes.
+      # ghosttyVtZigCache: the CI bot computed a wrong hash (unchanged since
+      # 0436d6e0); the actual output (same GHOSTTY_COMMIT = 83fb956, same
+      # ZIG 0.17.0, same zig package set) is this value.  Keep until fixed.
       ghosttyVtZigCache = "sha256-y2rVtQNyNovGNcPzuRkxsMcp4ddwZ3h0JjVjWptTP60=";
     };
 
