@@ -2,11 +2,11 @@
 self: super: {
   sillytavern = with super;
     let
-      version = "2026-11-22";
+      version = "2026-12-20";
       src = fetchGit {
         url = "https://github.com/SillyTavern/SillyTavern";
         ref = "staging";
-        rev = "c96a1d0c6a8fccf458591829146f9df4acea4d9f";
+        rev = "8a0aec666ae8e62ae16b93db1de8848fb03d3236";
       };
 
       # MCP-плагины: пребилт-директория (собраны webpack'ом, сохранены в репо)
@@ -16,7 +16,7 @@ self: super: {
       pname = "sillytavern";
       inherit version src;
 
-      npmDepsHash = "sha256-Omtre4XA473PrqpW7zZI2SdpEPKFKqH86ISjdCVtnbc=";
+      npmDepsHash = "sha256-GlpJj97MinbsaoI6b/qG7WBcMPcsidF0KtM1kkncSas=";
 
       nativeBuildInputs = [ makeBinaryWrapper ];
 
@@ -96,8 +96,9 @@ self: super: {
 
         # Устанавливаем MCP-серверный плагин в plugins/
         echo "Installing MCP Server plugin..."
+        # Структура dist/ обязательна: main в package.json = "dist/index.js"
         mkdir -p $out/lib/node_modules/sillytavern/plugins/SillyTavern-MCP-Server
-        cp ${mcpplugins}/server/dist/index.js \
+        cp -r ${mcpplugins}/server/dist \
            $out/lib/node_modules/sillytavern/plugins/SillyTavern-MCP-Server/
         cp ${mcpplugins}/server/package.json \
            $out/lib/node_modules/sillytavern/plugins/SillyTavern-MCP-Server/
@@ -142,6 +143,23 @@ self: super: {
         # --global mode: данные в XDG-директориях
         DATA_ROOT="\''${XDG_DATA_HOME:-\$HOME/.local/share}/SillyTavern/data"
         mkdir -p "\$DATA_ROOT" "\$DATA_ROOT/../_extensions"
+
+        # Синхронизируем свежий webpack-бандл из store в DATA_ROOT при смене версии.
+        # Кеш-версия webpack = hash(pkgVersion+gitRevision+webpack.version) между
+        # релизами не меняется (git отключён, version upstream не bumped), поэтому
+        # рантайм не перекомпилирует сам и served бы старый бандл из DATA_ROOT.
+        STAMP="\$DATA_ROOT/_webpack/.nix-version"
+        if [ ! -f "\$STAMP" ] || [ "\$(cat "\$STAMP" 2>/dev/null)" != "${version}" ]; then
+          rm -rf "\$DATA_ROOT/_webpack"
+          for vd in "$out/lib/node_modules/sillytavern/dist/_webpack"/*/output; do
+            [ -d "\$vd" ] || continue
+            vd_hash=\$(basename \$(dirname "\$vd"))
+            mkdir -p "\$DATA_ROOT/_webpack/\$vd_hash"
+            cp -r "\$vd" "\$DATA_ROOT/_webpack/\$vd_hash/"
+          done
+          chmod -R u+w "\$DATA_ROOT/_webpack"
+          echo "${version}" > "\$STAMP"
+        fi
 
         exec ${nodejs}/bin/node "$out/lib/node_modules/sillytavern/server.js" --global "\$@"
         WRAPPER
