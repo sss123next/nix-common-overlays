@@ -4,14 +4,14 @@ self: super: {
     with super;
     stdenv.mkDerivation (finalAttrs: rec {
       pname = "qwen-code";
-      version = "0.30.8-unstable-2026-12-20";
+      version = "0.30.9-unstable-2026-12-22";
 
       src = fetchFromGitHub {
         owner = "QwenLM";
         repo = "qwen-code";
-        # main @ 2026-12-20
-        rev = "a675ce405067b41e10fb762d2a6912b811db957a";
-        sha256 = "sha256-hyHk/TYJoaL7u4AnK839GROqqwsah+zc/YA2grKZvE0=";
+        # main @ 2026-12-22
+        rev = "3f60868931eed615e133245260796a5a4dae2f58";
+        sha256 = "sha256-nYCJP5NdXErtd3rFlbrUY76Xz/SxBynvh6Pn01Deaqc=";
       };
 
       # v0.24.x switched from npm to pnpm (pnpm-lock.yaml, lockfileVersion 9):
@@ -40,7 +40,7 @@ self: super: {
         inherit pname version src pnpm;
         pnpmWorkspaces = [ ];
         fetcherVersion = 4;
-        hash = "sha256-zSOC6EPyuY3ySAhS3YqR0pnU7zBxt7uS/4+X95snJQg=";
+        hash = "sha256-OJ9zuEwH0Uq6NmgoJXCy6HT8wyZPqq7YafskWKHx5lk=";
       };
 
       # Upstream now sets MAX_DOCUMENT_RUNTIME_BYTES = 2_132_000 (>= our 2_100_000 patch);
@@ -73,7 +73,7 @@ self: super: {
       # a loud build error instead of a silent regression.
       postPatch = lib.optionalString stdenv.hostPlatform.isLinux ''
         psBin=${lib.getExe' procps "ps"}
-        substituteInPlace packages/acp-bridge/src/process-registry.ts \
+        substituteInPlace packages/acp-bridge/src/channel/process-registry.ts \
           --replace-fail "'/bin/ps'" "'$psBin'"
         substituteInPlace packages/node-repl/src/desktop-relay/runtime.ts \
           --replace "'/bin/ps'" "'$psBin'"
