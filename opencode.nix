@@ -16,8 +16,8 @@ self: super: let
   opencodeSrc = fetchFromGitHub {
     owner = "anomalyco";
     repo = "opencode";
-    rev = "224ee6e2b793f63aec5e52a31f3a96ae7349a738";
-    hash = "sha256-L2r5nwLyyIMMb2M4W5a0b11kJQflG7gr/rosnprJfbw=";
+    rev = "adc701182843aa571988547015c31c3117d3b82f";
+    hash = "sha256-xudAQFYhpffHLRz/04Vb7CMYLFA4a7flJibnkuU5SUk=";
   };
 
   # Upstream's own version source (nix/node_modules.nix reads the same file), so a
@@ -41,16 +41,15 @@ self: super: let
       # Override/update cargoGit hashes that differ between upstream hashes.json
       # and the current Cargo.lock (which may be ahead of the pinned rev).
       cargoGit = (base.cargoGit or {}) // {
-        # Upstream hashes.json at 224ee6e2 lists rune#974a6c17 but Cargo.lock
-        # pins 0e644dd1 — the CI bot (bot-nix-hashes.yml) is again behind the
-        # lockfile.  Provide the correct hash until upstream catches up.
-        # (psychoscript@8e22e3f3 is finally correct in hashes.json itself.)
-        "https://github.com/anomalyco/rune#0e644dd1010392233fd88222abcb7eefeab5882f" =
-          "sha256-e6174Q9E/3PCxwGvOP/sNSSOghXwI//DQ3gvXOCuOfY=";
+        # Upstream hashes.json at adc70118 lists rune#ecd0e849 but Cargo.lock
+        # pins cf16c6a1 — the CI bot is again behind the lockfile.
+        "https://github.com/anomalyco/rune#cf16c6a1109477a8efe848cc8884134ba3d01334" =
+          "sha256-u1mDfwn7GY+5Y6fd5sExWX/+9x9VWvkZ5svAP5J2kqI=";
+        # psychoscript@8e22e3f3 is now correct in hashes.json itself — no override needed.
       };
-      # ghosttyVtZigCache: the CI bot computed a wrong hash (unchanged since
-      # 0436d6e0); the actual output (same GHOSTTY_COMMIT = 83fb956, same
-      # ZIG 0.17.0, same zig package set) is this value.  Keep until fixed.
+      # ghosttyVtZigCache: the CI bot still computes a wrong hash (same
+      # GHOSTTY_COMMIT = 83fb956, same ZIG 0.17.0, same zig package set).
+      # Keep until upstream bot fixes it.
       ghosttyVtZigCache = "sha256-y2rVtQNyNovGNcPzuRkxsMcp4ddwZ3h0JjVjWptTP60=";
     };
 
@@ -140,12 +139,6 @@ self: super: let
 
   # ── Ghostty VT Zig cache ──
 
-  # Build Ghostty VT Zig package cache.  Zig 0.17's built-in HTTP client
-  # gets HTTP 400 from deps.files.ghostty.org for most packages, and
-  # GitHub/Codeberg are unreachable via git in the build sandbox.
-  # Instead we download every dependency via `curl` (which works) and
-  # import them with `zig fetch <directory>` (extracted tarball, to avoid
-  # Zig 0.17.0's recompress bug that afflicts `zig fetch <tarball>`).
   mkGhosttyVtZigCache = hash:
     stdenvNoCC.mkDerivation {
       pname = "ghostty-vt-zig-cache";
@@ -174,9 +167,6 @@ self: super: let
         tar -xzf "$src" -C "$SRC" --strip-components=1
 
         # Helper: download a single URL, extract, and zig fetch.
-        # Uses extracted directory to avoid Zig 0.17.0 recompress bug.
-        # All informational output goes to stderr; the extracted directory
-        # path is printed to stdout for the caller to capture.
         fetch_pkg() {
           local url="$1"
           local name="$(basename "$url")"
@@ -212,7 +202,6 @@ self: super: let
 
           local pkgdir="$TMPDIR/pkg-$dlname"
           mkdir -p "$pkgdir"
-          # Detect compression format
           case "$dlname" in
             *.tar.xz)  tar_flags="-xJf" ;;
             *.tar.zst) tar_flags="--zstd -xf" ;;
@@ -228,7 +217,6 @@ self: super: let
             echo "  zig fetch skipped for $dlname" >&2
           rm -f "$TMPDIR/$dlname"
 
-          # Return the extracted dir path so caller can scan for transitive deps
           echo "$pkgdir"
         }
 
@@ -249,7 +237,6 @@ self: super: let
           > "$TMPDIR/pkg-urls.txt"
 
         # Iteratively resolve transitive dependencies.
-        # We keep resolving until no new URLs are discovered.
         SEEN="$TMPDIR/seen-urls.txt"
         cp "$TMPDIR/pkg-urls.txt" "$SEEN"
 
@@ -258,10 +245,8 @@ self: super: let
           NEW="$TMPDIR/new-urls-pass$pass.txt"
           : > "$NEW"
 
-          # Fetch each URL not yet fetched
           while IFS= read -r url; do
             [ -z "$url" ] && continue
-            # Check if already processed
             if grep -qxF "$url" "$TMPDIR/processed-urls.txt" 2>/dev/null; then
               continue
             fi
@@ -269,13 +254,11 @@ self: super: let
 
             pkgdir=$(fetch_pkg "$url" || true)
             if [ -n "$pkgdir" ] && [ -d "$pkgdir" ]; then
-              # Scan for transitive deps
               scan_deps "$pkgdir" >> "$NEW"
               rm -rf "$pkgdir"
             fi
           done < "$TMPDIR/pkg-urls.txt"
 
-          # Read new URLs, deduplicate against seen
           if [ -s "$NEW" ]; then
             sort -u "$NEW" > "$TMPDIR/new-unique.txt"
             comm -23 "$TMPDIR/new-unique.txt" "$SEEN" > "$TMPDIR/truly-new.txt" 2>/dev/null || \
@@ -294,31 +277,29 @@ self: super: let
           fi
         done
 
-        # arocc from GitHub (translate-c's codeberg dep → GitHub tarball)
+        # arocc from GitHub
         echo "Fetching: arocc (GitHub tarball)" >&2
-        local arocc_archive="arocc-d0c8c4d9.tar.gz"
-        curl -sSL -o "$TMPDIR/$arocc_archive" \
-          "https://github.com/Vexu/arocc/archive/d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b.tar.gz"
-        if [ -f "$TMPDIR/$arocc_archive" ]; then
-          local arocc_dir="$TMPDIR/arocc-extract"
+        curl -sSL -o "$TMPDIR/arocc-d0c8c4d9.tar.gz" \
+          "https://github.com/Vexu/arocc/archive/d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b.tar.gz" 2>/dev/null
+        if [ -f "$TMPDIR/arocc-d0c8c4d9.tar.gz" ]; then
+          arocc_dir="$TMPDIR/arocc-extract"
           mkdir -p "$arocc_dir"
-          tar -xzf "$TMPDIR/$arocc_archive" -C "$arocc_dir" --strip-components=1
+          tar -xzf "$TMPDIR/arocc-d0c8c4d9.tar.gz" -C "$arocc_dir" --strip-components=1
           ${zigToolchain}/zig fetch "$arocc_dir" 2>/dev/null || true
-          rm -f "$TMPDIR/$arocc_archive"
+          rm -f "$TMPDIR/arocc-d0c8c4d9.tar.gz"
           rm -rf "$arocc_dir"
         fi
 
         # zigimg (transitive dep of vaxis, via git URL → GitHub tarball)
         echo "Fetching: zigimg (GitHub tarball)" >&2
-        local zigimg_archive="zigimg-c701c9f9.tar.gz"
-        curl -sSL -o "$TMPDIR/$zigimg_archive" \
-          "https://github.com/sergot/zigimg/archive/c701c9f99779d7ddf594dcc6da8f858fd277d61f.tar.gz"
-        if [ -f "$TMPDIR/$zigimg_archive" ]; then
-          local zigimg_dir="$TMPDIR/zigimg-extract"
+        curl -sSL -o "$TMPDIR/zigimg-c701c9f9.tar.gz" \
+          "https://github.com/sergot/zigimg/archive/c701c9f99779d7ddf594dcc6da8f858fd277d61f.tar.gz" 2>/dev/null
+        if [ -f "$TMPDIR/zigimg-c701c9f9.tar.gz" ]; then
+          zigimg_dir="$TMPDIR/zigimg-extract"
           mkdir -p "$zigimg_dir"
-          tar -xzf "$TMPDIR/$zigimg_archive" -C "$zigimg_dir" --strip-components=1
+          tar -xzf "$TMPDIR/zigimg-c701c9f9.tar.gz" -C "$zigimg_dir" --strip-components=1
           ${zigToolchain}/zig fetch "$zigimg_dir" 2>/dev/null || true
-          rm -f "$TMPDIR/$zigimg_archive"
+          rm -f "$TMPDIR/zigimg-c701c9f9.tar.gz"
           rm -rf "$zigimg_dir"
         fi
       '';
@@ -497,8 +478,7 @@ self: super: let
     };
 
   # Extra libraries the runtime-downloaded CEF browser engine and the Office preview
-  # sidecar need (both are FHS glibc executables fetched on first use).  Stock NixOS
-  # feeds them to `programs.nix-ld.libraries`.
+  # sidecar need (both are FHS glibc executables fetched on first use).
   linuxEngineLibs = [
     stdenv.cc.cc.lib
     at-spi2-core
@@ -515,13 +495,6 @@ self: super: let
   ];
 
   # ── Lazy terminal engine of the web UI (terminal.wasm) ──────────────────
-  #
-  # Its own cargo workspace (packages/desktop/tools/terminal-wasm) with crates.io-only
-  # dependencies, so it takes a cargoHash instead of the workspace cargoLock.  Its
-  # build.rs `#[path]`-includes crates/terminal/build.rs, which is why it needs the same
-  # `workspacePreBuild` staging of the Ghostty source and the pre-seeded Zig cache.
-  # The web app fetches it lazily per terminal session (crates/terminal/src/wasm/host.rs);
-  # without it the browser build has no terminal.
   opencodeTerminalWasm = rustPlatform.buildRustPackage (finalAttrs: {
     pname = "opencode-terminal-wasm";
     inherit version;
@@ -529,17 +502,12 @@ self: super: let
     src = opencodeSrc;
     sourceRoot = "source/packages/desktop/tools/terminal-wasm";
 
-    # No git sources in this workspace's Cargo.lock.
     cargoHash = "sha256-RpTCePqB2UkRMViIPHwxlYLC1SRT4kYCx8+0YtxXEUs=";
 
     buildType = "release";
     doCheck = false;
     dontFixup = true;
 
-    # cargo >= 1.64 treats repeated --target as a list, and cargoBuildHook always
-    # adds the host triple — the extra host build trips the crate's
-    # `not(target_arch = "wasm32")` compile_error.  Invoke cargo once, exactly like
-    # scripts/web.ps1 does.
     buildPhase = ''
       runHook preBuild
       cargo build --locked --offline --release --target wasm32-unknown-unknown
@@ -548,17 +516,12 @@ self: super: let
 
     nativeBuildInputs = [ pkg-config lld ];
 
-    # packages/desktop/.cargo/config.toml makes every Linux link (build scripts and
-    # proc macros included) go through apps/desktop/scripts/link-order-linux.sh, whose
-    # `#!/usr/bin/env bash` shebang is unresolvable inside the sandbox — patch it, or
-    # cargo dies with "linker ... not found (os error 2)".
     postPatch = ''
       patchShebangs ../../apps/desktop/scripts
     '';
 
     env = {
       ZIG = "${zigToolchain}/zig";
-      # scripts/web.ps1 builds this guest with exactly these flags (no JSPI/getrandom).
       RUSTFLAGS = "--remap-path-prefix=${opencodeSrc}=/app -C link-arg=--max-memory=268435456";
     };
 
@@ -588,11 +551,6 @@ self: super: let
   });
 
   # ── Web UI bundle (WASM), embedded into the CLI ─────────────────────────
-  #
-  # Only the pieces scripts/web.ps1 does as post-processing are missing here: the
-  # Brotli sidecars (the CLI's AppArchive compresses on its own), the wasm-opt/-Oz
-  # split chunks, and `spell.wasm` (built from rune's own tools/spell-wasm workspace;
-  # its absence only costs inline spell-checking in text fields).
   opencodeWebUi = rustPlatform.buildRustPackage (finalAttrs: {
     pname = "opencode-web-ui";
     inherit version;
@@ -608,9 +566,6 @@ self: super: let
     doCheck = false;
     dontFixup = true;
 
-    # Single explicit cargo invocation: cargoBuildHook would add the host triple as a
-    # second --target, and cargo (>= 1.64) then builds the workspace for both targets —
-    # the native opencode-desktop graph pollutes (and slows) what must be a wasm-only build.
     buildPhase = ''
       runHook preBuild
       cargo build --locked --offline --release --target wasm32-unknown-unknown \
@@ -628,9 +583,6 @@ self: super: let
 
     env = {
       ZIG = "${zigToolchain}/zig";
-      # wasm32 rustflags: getrandom backend, SIMD, 2 MiB shadow stack, remap paths.
-      # RUSTFLAGS (space-separated) rather than CARGO_ENCODED_RUSTFLAGS because Nix
-      # string literals cannot carry the \x1f separator.
       RUSTFLAGS = "--cfg getrandom_backend=\"wasm_js\" -C target-feature=+simd128 -C link-arg=-zstack-size=2097152 --remap-path-prefix=${desktopSrc}=/app";
     };
 
@@ -638,7 +590,6 @@ self: super: let
       pkg-config wasm-bindgen-cli_0_2_129 lld
     ] ++ lib.optional stdenv.hostPlatform.isx86_64 nasm;
 
-    # No native libraries needed for wasm32 cross-compilation
     buildInputs = [ ];
 
     postPatch = ''
@@ -655,10 +606,6 @@ self: super: let
         sed -i "/^$pkg = { git = /d" Cargo.toml
       done
 
-      # Belt and braces: strip the desktop-only rune features that used to reach the
-      # wasm32 graph through feature unification (rune's compile_error! on web targets).
-      # apps/desktop/Cargo.toml moved them under cfg(not(target_arch = "wasm32")) with
-      # resolver 3, so today this is a no-op; it keeps working if that ever regresses.
       for feat in native-file-dialog tooling keys-overlay; do
         pattern="\"$feat\", "
         sed -i "/^rune = { workspace = true, features = /s/$pattern//g" \
@@ -679,14 +626,13 @@ self: super: let
       mkdir -p "$out"
       wasm-bindgen --target web --out-dir "$out" --out-name app "$WASM"
 
-      # Static page assets (packages/cli/script/app-assets.ts requires index.html,
-      # boot.js, app.js, app_bg.wasm; warm.js/sw.js are referenced by boot.js).
+      # Static page assets
       cp apps/web/index.html apps/web/boot.js apps/web/warm.js apps/web/sw.js "$out/"
 
-      # The lazy terminal engine, staged beside app.js like web.ps1 does.
+      # The lazy terminal engine
       cp ${opencodeTerminalWasm}/terminal.wasm "$out/terminal.wasm"
 
-      # Runtime assets the page expects
+      # Runtime assets
       mkdir -p "$out/fonts" "$out/spell" "$out/sounds" "$out/icons" "$out/i18n" "$out/assets" "$out/pwa" "$out/math"
       cp apps/web/fonts/*.woff2 "$out/fonts/" 2>/dev/null || true
       cp apps/web/spell/*.{aff,dic,LICENSE.txt} "$out/spell/" 2>/dev/null || true
@@ -713,7 +659,6 @@ self: super: let
   });
 
   # Minimal stub for headless builds: a static HTML page showing the server is up.
-  # Only used when the WASM build is switched off (mkOpencode withWebUi = false).
   opencodeWebAssetsStub = stdenvNoCC.mkDerivation {
     pname = "opencode-web-assets-stub";
     version = "0";
@@ -737,11 +682,6 @@ self: super: let
   };
 
   # ── Native desktop application (Rune) ───────────────────────────────────
-  #
-  # `bundleCli` ships an `opencode-cli` sidecar next to the app, which is how the GUI
-  # finds its server (apps/desktop/src/workspace/servers/sidecar/cli.rs:find_bundled_cli).
-  # Left null inside the combined package below, where the sidecar link is created in
-  # the CLI's own output instead (no duplicated 250 MB binary).
   mkOpencodeDesktop = { bundleCli ? null }: rustPlatform.buildRustPackage (finalAttrs: {
     pname = "opencode-desktop";
     inherit version;
@@ -780,10 +720,8 @@ self: super: let
     env = {
       OPENCODE_RUNE_VERSION = finalAttrs.version;
       OPENCODE_RUNE_BUILD_CHANNEL = "stable";
-      # Match the bundled CLI's prod channel so no existing service config moves.
       OPENCODE_RUNE_SERVICE_FILE = "service-prod.json";
       OPENCODE_RUNE_COMMIT = opencodeCommit;
-      # Thin LTO + 16 CGUs: fat LTO wants ~10 GB in a single rustc.
       CARGO_PROFILE_RELEASE_LTO = "thin";
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16";
       ZIG = "${zigToolchain}/zig";
@@ -792,8 +730,6 @@ self: super: let
     postPatch = ''
       patchShebangs apps/desktop/scripts scripts
 
-      # nixpkgs' importCargoLock only vendors [[package]] entries, so drop the
-      # [[patch.unused]] git patches from Cargo.toml or offline cargo fails.
       awk '
         /^\[\[patch\.unused\]\]/ { in_unused = 1; next }
         /^\[\[/ { in_unused = 0 }
@@ -817,7 +753,6 @@ self: super: let
         "$out/share/icons/hicolor/512x512/apps/ai.opencode.desktop.png"
 
       ${lib.optionalString (bundleCli != null) ''
-        # Symlinked, not copied: a copy would duplicate the 250 MB CLI per output.
         mkdir -p "$out/share/opencode"
         ln -s ${lib.getExe bundleCli} "$out/share/opencode/opencode-cli"
         printf '%s\n' "${bundleCli.version}" > "$out/share/opencode/opencode-cli.version"
@@ -862,12 +797,10 @@ self: super: let
         </dict></array>
         <key>NSLocalNetworkUsageDescription</key><string>OpenCode connects to devices on your local network for SSH servers you add, commands you run in its terminals, and sites you open in the browser pane.</string>
         <key>NSMicrophoneUsageDescription</key><string>OpenCode uses the microphone when you dictate prompts or join voice sessions.</string>
-      </dict></plist>
+      </dict></dict>
       EOF
     '';
 
-    # dlopen'd libraries (Wayland, libxkbcommon, Vulkan, EGL, X11, fontconfig, D-Bus)
-    # must survive fixupPhase's shrink-rpath, so they are added after it.
     postFixup = lib.optionalString stdenv.hostPlatform.isLinux ''
       patchelf --add-rpath "${lib.makeLibraryPath linuxRuntimeLibs}" "$out/bin/opencode-desktop"
     '';
@@ -877,8 +810,6 @@ self: super: let
       bundledCli = bundleCli;
     }
     // lib.optionalAttrs stdenv.hostPlatform.isLinux {
-      # For `programs.nix-ld.libraries` so the runtime-downloaded CEF browser and
-      # Office preview engines can start on stock NixOS.
       nixLdLibraries = linuxRuntimeLibs ++ linuxEngineLibs;
     };
 
@@ -892,9 +823,6 @@ self: super: let
   });
 
   # ── CLI (agent + server) ───────────────────────────────────────────────
-  #
-  #  withWebUi — embed the real wasm32 web UI (else the stub page);
-  #  gui       — derivation of the Rune desktop app to merge into this output (null = CLI only).
   mkOpencodeCli = { withWebUi ? true, gui ? null }: stdenv.mkDerivation (finalAttrs: {
     pname = "opencode";
     inherit version;
@@ -1003,8 +931,6 @@ self: super: let
 
     dontStrip = true;
 
-    # Merge the desktop app after every fixup hook: the GUI binary already carries its
-    # own DT_RUNPATH (added in its postFixup) and must not be touched again.
     postFixup = lib.optionalString (gui != null) ''
       mkdir -p "$out/bin"
       cp -R --no-preserve=mode ${gui}/bin/. "$out/bin/"
@@ -1015,9 +941,6 @@ self: super: let
       ''}
       chmod -R u+w "$out"
 
-      # The sidecar the app resolves as its bundled CLI (find_bundled_cli looks in
-      # <prefix>/share/opencode/opencode-cli for the stable channel).  Relative, so
-      # the output does not reference itself through an absolute store path.
       mkdir -p "$out/share/opencode"
       ln -sf ../../bin/opencode "$out/share/opencode/opencode-cli"
       printf '%s\n' "${finalAttrs.version}" > "$out/share/opencode/opencode-cli.version"
@@ -1068,12 +991,6 @@ self: super: let
   });
 
   # ── Public shape ────────────────────────────────────────────────────────
-  #
-  #   pkgs.opencode                            CLI + web UI + desktop GUI  (default)
-  #   pkgs.opencode.override { withGui = false; }      CLI + web UI
-  #   pkgs.opencode.override { withWebUi = false; }    headless CLI + GUI
-  #   pkgs.opencode-cli                        CLI + web UI, never the GUI
-  #   pkgs.opencode-desktop                    GUI alone (CLI sidecar linked in)
   opencodeArgs = { withWebUi = true; withGui = true; };
 
   mkOpencode = args:
@@ -1092,13 +1009,9 @@ self: super: let
       };
     in
     let
-      # mkDerivation merges passthru into the top level; our outer update must do the
-      # same, or `pkgs.opencode.override` would only live under .passthru.
       extra = {
         options = a;
         nixLdLibraries = if gui == null then [ ] else (gui.passthru.nixLdLibraries or [ ]);
-        # Re-runs the whole builder: these flags select derivations, so they cannot be
-        # plain mkDerivation arguments (structuredAttrs wants strings).
         override = f: mkOpencode (a // (if builtins.isFunction f then f a else f));
       };
     in
