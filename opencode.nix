@@ -16,8 +16,8 @@ self: super: let
   opencodeSrc = fetchFromGitHub {
     owner = "anomalyco";
     repo = "opencode";
-    rev = "adc701182843aa571988547015c31c3117d3b82f";
-    hash = "sha256-xudAQFYhpffHLRz/04Vb7CMYLFA4a7flJibnkuU5SUk=";
+    rev = "e78283a2217c8c7501c5b45a4687ab1781f8e8c2";
+    hash = "sha256-pkiPyOek0zTL6rzXarDC2mvJOozJckXx/H6IpHxELoc=";
   };
 
   # Upstream's own version source (nix/node_modules.nix reads the same file), so a
@@ -41,16 +41,13 @@ self: super: let
       # Override/update cargoGit hashes that differ between upstream hashes.json
       # and the current Cargo.lock (which may be ahead of the pinned rev).
       cargoGit = (base.cargoGit or {}) // {
-        # Upstream hashes.json at adc70118 lists rune#ecd0e849 but Cargo.lock
-        # pins cf16c6a1 — the CI bot is again behind the lockfile.
-        "https://github.com/anomalyco/rune#cf16c6a1109477a8efe848cc8884134ba3d01334" =
-          "sha256-u1mDfwn7GY+5Y6fd5sExWX/+9x9VWvkZ5svAP5J2kqI=";
-        # psychoscript@8e22e3f3 is now correct in hashes.json itself — no override needed.
+        # Upstream hashes.json at e78283a2 lists rune#37278d5d but Cargo.lock
+        # pins 591bc516 — the CI bot is still behind the lockfile.
+        "https://github.com/anomalyco/rune#591bc516d500b169855c176a50eab40f38c11dec" =
+          "sha256-uohehumJeJS1fUV3nCdQYwJjmxa/8ZgfVw/RaGyNfJ0=";
+        # psychoscript@8e22e3f3 is correct in hashes.json — no override needed.
       };
-      # ghosttyVtZigCache: the CI bot still computes a wrong hash (same
-      # GHOSTTY_COMMIT = 83fb956, same ZIG 0.17.0, same zig package set).
-      # Keep until upstream bot fixes it.
-      ghosttyVtZigCache = "sha256-y2rVtQNyNovGNcPzuRkxsMcp4ddwZ3h0JjVjWptTP60=";
+      # ghosttyVtZigCache — upstream bot finally fixed the hash at e78283a2. 🎉
     };
 
   # ── Desktop/web build infrastructure (adapted from upstream nix/desktop.nix) ──
