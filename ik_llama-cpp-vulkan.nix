@@ -55,10 +55,12 @@ self: super: {
         # prePatch и добавление в CMakeLists.txt удалены.
 
         # -march=native не использовать: сборка идёт на удалённых билдерах,
-        # целевая машина неизвестна. ggml сам раздаёт AVX-флаги через cmake-опции
-        # GGML_AVX=ON, GGML_AVX2=ON, GGML_FMA=ON, GGML_F16C=ON, GGML_BMI2=ON
-        # (INS_ENB=ON при GGML_NATIVE=OFF). NIX_CFLAGS_COMPILE не используем:
-        # он бьёт по всем компиляциям и вызывает SIGILL на билдерах без AVX2.
+        # целевая машина неизвестна. В Nix SOURCE_DATE_EPOCH задан, поэтому
+        # GGML_NATIVE_DEFAULT=OFF и ggml сам НЕ включает AVX-флаги (INS_ENB=OFF) —
+        # базовый уровень задаём здесь, он покрывает ggml/common/tools
+        # (билдеры без AVX2 исключены из распределённой сборки).
+        NIX_CFLAGS_COMPILE = "-mavx -mavx2 -mssse3 -mfma -mf16c -mbmi2 -fno-finite-math-only -O3";
+        NIX_CXXFLAGS_COMPILE = "-mavx -mavx2 -mssse3 -mfma -mf16c -mbmi2 -fno-finite-math-only -O3";
 
         buildInputs = [
           vulkan-headers
