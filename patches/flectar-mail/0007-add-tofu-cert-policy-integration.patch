@@ -1281,7 +1281,7 @@ index fb977a0e0..1392b2140 100644
          &self,
          provider: Provider,
 diff --git a/src/main.rs b/src/main.rs
-index 971cd62b8..c4632e843 100644
+index 971cd62b8..d08affd81 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -173,7 +173,8 @@ use flectar_mail_core::models::{
@@ -1294,11 +1294,31 @@ index 971cd62b8..c4632e843 100644
  };
  #[cfg(test)]
  use mail::fixture_messages;
-@@ -215,6 +216,35 @@ use ui_message::{AppWindowMessages, UiMessage, translated};
+@@ -215,6 +216,55 @@ use ui_message::{AppWindowMessages, UiMessage, translated};
  use window_controller::{
      create_and_register_window_lifecycle, register_window_preference_callbacks,
  };
 +use tokio::sync::oneshot;
++use sha2::{Digest, Sha256};
++use base64::Engine;
++
++/// Compute the SHA-256 fingerprint (lowercase hex) of a PEM-encoded X.509
++/// certificate.
++fn pem_sha256(pem: &str) -> Option<String> {
++    let b64: String = pem
++        .lines()
++        .skip_while(|l| !l.starts_with("-----BEGIN"))
++        .skip(1)
++        .take_while(|l| !l.starts_with("-----END"))
++        .collect();
++    let der = base64::engine::general_purpose::STANDARD
++        .decode(b64.trim())
++        .ok()?;
++    let mut hasher = Sha256::new();
++    hasher.update(&der);
++    let hash = hasher.finalize();
++    Some(hash.iter().map(|b| format!("{b:02x}")).collect::<String>())
++}
 +
 +/// User decision from the certificate-verification dialog.
 +#[allow(dead_code)]
@@ -1330,7 +1350,7 @@ index 971cd62b8..c4632e843 100644
  
  const PAGE_SIZE: usize = 25;
  const FAVICON_CONCURRENCY: usize = 4;
-@@ -574,6 +604,9 @@ struct UiTaskUpdate {
+@@ -574,6 +624,9 @@ struct UiTaskUpdate {
      finishes_account_setup: bool,
      finishes_oauth: bool,
      close_to_tray: Option<bool>,
@@ -1340,7 +1360,7 @@ index 971cd62b8..c4632e843 100644
  }
  
  #[derive(Clone, Default)]
-@@ -5199,6 +5232,20 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5199,6 +5252,20 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
              if update.finishes_account_setup {
                  app.set_account_setup_in_progress(false);
              }
@@ -1361,7 +1381,7 @@ index 971cd62b8..c4632e843 100644
              if update.finishes_oauth {
                  app.set_oauth_in_progress(false);
                  app.set_oauth_authorization_url("".into());
-@@ -5466,6 +5513,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5466,6 +5533,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1369,7 +1389,7 @@ index 971cd62b8..c4632e843 100644
                  })
                  .await;
          });
-@@ -5569,6 +5617,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5569,6 +5637,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: true,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1377,7 +1397,7 @@ index 971cd62b8..c4632e843 100644
                  })
                  .await;
          });
-@@ -5612,6 +5661,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5612,6 +5681,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1385,7 +1405,7 @@ index 971cd62b8..c4632e843 100644
                  })
                  .await;
          });
-@@ -5654,6 +5704,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5654,6 +5724,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1393,7 +1413,7 @@ index 971cd62b8..c4632e843 100644
                  })
                  .await;
          });
-@@ -5696,6 +5747,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5696,6 +5767,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1401,7 +1421,7 @@ index 971cd62b8..c4632e843 100644
                  })
                  .await;
          });
-@@ -5740,6 +5792,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5740,6 +5812,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1409,7 +1429,7 @@ index 971cd62b8..c4632e843 100644
                  })
                  .await;
          });
-@@ -5779,6 +5832,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5779,6 +5852,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1417,7 +1437,7 @@ index 971cd62b8..c4632e843 100644
                  })
                  .await;
          });
-@@ -5818,6 +5872,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5818,6 +5892,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1425,7 +1445,7 @@ index 971cd62b8..c4632e843 100644
                  })
                  .await;
          });
-@@ -5861,6 +5916,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5861,6 +5936,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1433,7 +1453,7 @@ index 971cd62b8..c4632e843 100644
                  })
                  .await;
          });
-@@ -5901,6 +5957,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5901,6 +5977,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1441,7 +1461,7 @@ index 971cd62b8..c4632e843 100644
                  })
                  .await;
          });
-@@ -5944,6 +6001,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5944,6 +6021,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1449,7 +1469,7 @@ index 971cd62b8..c4632e843 100644
                  })
                  .await;
          });
-@@ -5976,6 +6034,101 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5976,6 +6054,101 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
          app.set_password_cache_enabled(enabled);
      });
  
@@ -1551,7 +1571,7 @@ index 971cd62b8..c4632e843 100644
      let app_weak = app.as_weak();
      let state_for_remote_images = Rc::clone(&state);
      let runtime_for_remote_images = runtime.clone();
-@@ -6933,47 +7086,271 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -6933,47 +7106,317 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
              };
              app.set_account_setup_in_progress(true);
              let updates = ui_task_tx_for_account.clone();
@@ -1855,10 +1875,56 @@ index 971cd62b8..c4632e843 100644
 +        });
 +    }
 +
++    // CertManager: known-certificates list and removal.
++    {
++        let cert_mgr = app.global::<CertManager>();
++        let app_weak = app.as_weak();
++        let state_for_cert_mgr = Rc::clone(&state);
++        let runtime_for_cert_mgr = runtime.clone();
++
++        cert_mgr.on_refresh(move || {
++            let Some(app) = app_weak.upgrade() else { return };
++            let Some(core) = state_for_cert_mgr.borrow().core.clone() else { return };
++            let settings = match runtime_for_cert_mgr.block_on(core.load_settings()) {
++                Ok(s) => s,
++                Err(_) => return,
++            };
++            let rows: Vec<KnownCertRow> = settings
++                .known_certificates
++                .iter()
++                .map(|(host, pem)| {
++                    let sha256 = pem_sha256(pem).unwrap_or_default();
++                    KnownCertRow {
++                        host: host.clone().into(),
++                        sha256: sha256.into(),
++                        pem: pem.clone().into(),
++                    }
++                })
++                .collect();
++            app.global::<CertManager>().set_known_certs(ModelRc::new(VecModel::from(rows)));
++        });
++
++        let app_weak = app.as_weak();
++        let state_for_cert_remove = Rc::clone(&state);
++        let runtime_for_cert_remove = runtime.clone();
++        cert_mgr.on_remove(move |host| {
++            let Some(app) = app_weak.upgrade() else { return };
++            let Some(core) = state_for_cert_remove.borrow().core.clone() else { return };
++            if let Ok(mut settings) = runtime_for_cert_remove.block_on(core.load_settings()) {
++                settings.known_certificates.remove(host.as_str());
++                let _ = runtime_for_cert_remove
++                    .block_on(core.save_settings(settings))
++                    .ok();
++                // Refresh the list
++                app.global::<CertManager>().invoke_refresh();
++            }
++        });
++    }
++
      let app_weak = app.as_weak();
      let state_for_oauth = Rc::clone(&state);
      let runtime_for_oauth = runtime.clone();
-@@ -7045,6 +7422,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7045,6 +7488,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                          finishes_account_setup: false,
                          finishes_oauth: true,
                          close_to_tray: None,
@@ -1866,7 +1932,7 @@ index 971cd62b8..c4632e843 100644
                      }
                  }
                  Err(error) => UiTaskUpdate {
-@@ -7058,6 +7436,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7058,6 +7502,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: true,
                      close_to_tray: None,
@@ -1874,7 +1940,7 @@ index 971cd62b8..c4632e843 100644
                  },
              };
              let _ = updates.send(update).await;
-@@ -7120,6 +7499,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7120,6 +7565,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                          finishes_account_setup: false,
                          finishes_oauth: true,
                          close_to_tray: None,
@@ -1882,7 +1948,7 @@ index 971cd62b8..c4632e843 100644
                      }
                  }
                  Err(error) => UiTaskUpdate {
-@@ -7133,6 +7513,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7133,6 +7579,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: true,
                      close_to_tray: None,
@@ -1890,7 +1956,7 @@ index 971cd62b8..c4632e843 100644
                  },
              };
              let _ = updates.send(update).await;
-@@ -7219,6 +7600,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7219,6 +7666,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: true,
                      close_to_tray: None,
@@ -1898,7 +1964,7 @@ index 971cd62b8..c4632e843 100644
                  })
                  .await;
          });
-@@ -7259,6 +7641,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7259,6 +7707,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1906,7 +1972,7 @@ index 971cd62b8..c4632e843 100644
                  })
                  .await;
          });
-@@ -7293,6 +7676,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7293,6 +7742,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1914,7 +1980,7 @@ index 971cd62b8..c4632e843 100644
                  })
                  .await;
          });
-@@ -7356,6 +7740,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7356,6 +7806,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1922,7 +1988,7 @@ index 971cd62b8..c4632e843 100644
                  })
                  .await;
          });
-@@ -7414,6 +7799,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7414,6 +7865,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1930,7 +1996,7 @@ index 971cd62b8..c4632e843 100644
                  })
                  .await;
          });
-@@ -7449,6 +7835,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7449,6 +7901,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1938,7 +2004,7 @@ index 971cd62b8..c4632e843 100644
                  })
                  .await;
          });
-@@ -7480,6 +7867,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7480,6 +7933,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1993,18 +2059,19 @@ index 30d1a1979..4f5ffabc6 100644
  }
  
 diff --git a/ui/app.slint b/ui/app.slint
-index 4add87070..55c7801b4 100644
+index 4add87070..06b4f6014 100644
 --- a/ui/app.slint
 +++ b/ui/app.slint
-@@ -23,6 +23,7 @@ export { Notice } from "notice.slint";
+@@ -23,6 +23,8 @@ export { Notice } from "notice.slint";
  export { Unsubscribe } from "unsubscribe.slint";
  export { AccountDiscovery, DavLookup } from "account-discovery.slint";
  export { BlockSender } from "block-sender.slint";
 +export { CertVerification } from "certificate-verification.slint";
++export { CertManager } from "cert-manager.slint";
  export { ContactImport } from "contact-import.slint";
  export { MailRules, RuleActionRow, RuleConditionRow, RuleRow } from "rules.slint";
  import { MailRules } from "rules.slint";
-@@ -64,6 +65,8 @@ import { Notice } from "notice.slint";
+@@ -64,6 +66,8 @@ import { Notice } from "notice.slint";
  import { UnsubscribeDialog } from "dialogs/unsubscribe-dialog.slint";
  import { Unsubscribe } from "unsubscribe.slint";
  import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
@@ -2013,7 +2080,7 @@ index 4add87070..55c7801b4 100644
  import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
  import { ContactImport } from "contact-import.slint";
  import { BlockSender } from "block-sender.slint";
-@@ -1607,6 +1610,9 @@ export component AppWindow inherits Window {
+@@ -1607,6 +1611,9 @@ export component AppWindow inherits Window {
      in-out property <string> incoming_security: "tls";
      in-out property <string> smtp_security: "tls";
      in-out property <string> trusted_certificate_pem;
@@ -2023,7 +2090,7 @@ index 4add87070..55c7801b4 100644
      // The account form's advanced settings (#252).
      in-out property <bool> account_sends_mail: true;
      in-out property <string> incoming_login: "automatic";
-@@ -2513,6 +2519,9 @@ export component AppWindow inherits Window {
+@@ -2513,6 +2520,9 @@ export component AppWindow inherits Window {
              incoming_security <=> root.incoming_security;
              smtp_security <=> root.smtp_security;
              trusted_certificate_pem <=> root.trusted_certificate_pem;
@@ -2033,7 +2100,7 @@ index 4add87070..55c7801b4 100644
              account_sends_mail <=> root.account_sends_mail;
              incoming_login <=> root.incoming_login;
              smtp_login <=> root.smtp_login;
-@@ -2817,6 +2826,14 @@ export component AppWindow inherits Window {
+@@ -2817,6 +2827,14 @@ export component AppWindow inherits Window {
          z: 16000;
      }
  
@@ -2048,6 +2115,25 @@ index 4add87070..55c7801b4 100644
      if ContactImport.stage != "" : ContactImportDialog {
          x: root.content-x;
          y: root.content-y;
+diff --git a/ui/cert-manager.slint b/ui/cert-manager.slint
+new file mode 100644
+index 000000000..4aad906a6
+--- /dev/null
++++ b/ui/cert-manager.slint
+@@ -0,0 +1,13 @@
++// Copyright © 2026 Flectar Mail authors — AGPL-3.0-only.
++// Known (TOFU) certificate manager: lists all accepted server certificates
++// and lets the user remove them.
++
++import { KnownCertRow } from "models.slint";
++
++export global CertManager {
++    in-out property <[KnownCertRow]> known-certs;
++
++    callback refresh();
++    callback remove(string);
++    callback show-detail(string);
++}
 diff --git a/ui/certificate-verification.slint b/ui/certificate-verification.slint
 new file mode 100644
 index 000000000..b625f9a4a
@@ -2311,10 +2397,18 @@ index 000000000..51d8e9742
 +    }
 +}
 diff --git a/ui/dialogs/settings-dialog.slint b/ui/dialogs/settings-dialog.slint
-index cd2828574..506ae8c36 100644
+index cd2828574..c353da0e2 100644
 --- a/ui/dialogs/settings-dialog.slint
 +++ b/ui/dialogs/settings-dialog.slint
-@@ -578,6 +578,9 @@ export component SettingsDialog inherits Rectangle {
+@@ -3,6 +3,7 @@ import { LargeFilesCard } from "../link-services.slint";
+ import { TranslationPage } from "../translation.slint";
+ import { AiPage } from "../ai.slint";
+ import { NetworkPage } from "../network.slint";
++import { CertManager } from "../cert-manager.slint";
+ import { InvitationSettings } from "../invitation-settings.slint";
+ import { RendererSettings } from "../renderer-settings.slint";
+ import { WindowChrome } from "../window-chrome.slint";
+@@ -578,6 +579,9 @@ export component SettingsDialog inherits Rectangle {
      in-out property <string> incoming_security: "tls";
      in-out property <string> smtp_security: "tls";
      in-out property <string> trusted_certificate_pem;
@@ -2324,7 +2418,7 @@ index cd2828574..506ae8c36 100644
      // The account form's advanced settings (#252).
      in-out property <bool> account_sends_mail: true;
      in-out property <string> incoming_login: "automatic";
-@@ -591,6 +594,7 @@ export component SettingsDialog inherits Rectangle {
+@@ -591,6 +595,7 @@ export component SettingsDialog inherits Rectangle {
      callback retry_oauth_browser();
      callback copy_oauth_link();
      callback submit_oauth_redirect(string);
@@ -2332,7 +2426,7 @@ index cd2828574..506ae8c36 100644
      callback import_mail_certificate();
      in-out property <string> incoming_host: "";
      in-out property <string> incoming_port: "993";
-@@ -1182,6 +1186,7 @@ export component SettingsDialog inherits Rectangle {
+@@ -1182,6 +1187,7 @@ export component SettingsDialog inherits Rectangle {
              root.incoming_security = account.incoming_security;
              root.smtp_security = account.smtp_security;
              root.trusted_certificate_pem = account.trusted_certificate_pem;
@@ -2340,7 +2434,77 @@ index cd2828574..506ae8c36 100644
              root.incoming_host = account.incoming_host;
              root.incoming_port = account.incoming_port;
              root.smtp_host = account.smtp_host;
-@@ -4799,6 +4804,9 @@ export component SettingsDialog inherits Rectangle {
+@@ -3558,6 +3564,69 @@ export component SettingsDialog inherits Rectangle {
+                                 faint-text: root.faint-text;
+                                 error-color: #d04a43;
+                             }
++
++                            // ── Known (TOFU) Certificates ──
++                            Rectangle {
++                                border-radius: 8px;
++                                border-width: 1px;
++                                border-color: root.border-subtle;
++                                background: root.surface;
++                                VerticalLayout {
++                                    padding: 16px;
++                                    spacing: 8px;
++                                    known-title := Text {
++                                        text: @tr("Server certificates (TOFU)");
++                                        font-weight: 700;
++                                        font-size: TypeScale.subtitle;
++                                        color: root.heading;
++                                    }
++                                    known-desc := Text {
++                                        text: @tr("Certificates permanently accepted for your accounts. Removing a certificate will prompt you again on the next connection.");
++                                        color: root.secondary-text;
++                                        font-size: TypeScale.secondary;
++                                        wrap: word-wrap;
++                                    }
++                                    known-list := VerticalLayout {
++                                        spacing: 4px;
++                                        for cert in CertManager.known-certs : Rectangle {
++                                            border-radius: 4px;
++                                            border-width: 1px;
++                                            border-color: root.border-subtle;
++                                            background: root.page-bg;
++                                            HorizontalLayout {
++                                                padding: 8px;
++                                                spacing: 8px;
++                                                VerticalLayout {
++                                                    spacing: 2px;
++                                                    cert-host := Text {
++                                                        text: cert.host;
++                                                        font-family: "monospace";
++                                                        font-weight: 600;
++                                                        font-size: 14px;
++                                                        color: root.heading;
++                                                    }
++                                                    Text {
++                                                        text: cert.sha256;
++                                                        font-family: "monospace";
++                                                        font-size: 11px;
++                                                        color: root.secondary-text;
++                                                        wrap: word-wrap;
++                                                    }
++                                                }
++                                                HorizontalLayout { horizontal-stretch: 1; }
++                                                Button {
++                                                    text: @tr("Remove");
++                                                    destructive: true;
++                                                    min-width: 80px;
++                                                    clicked => {
++                                                        CertManager.remove(cert.host);
++                                                    }
++                                                }
++                                            }
++                                        }
++                                    }
++                                }
++                            }
+                         }
+                     }
+ 
+@@ -4799,6 +4868,9 @@ export component SettingsDialog inherits Rectangle {
                                      sends-mail: root.account_sends_mail;
                                      certificate-pem <=> root.trusted_certificate_pem;
                                      import-certificate => { root.import_mail_certificate(); }
@@ -2351,10 +2515,25 @@ index cd2828574..506ae8c36 100644
                                  if root.account_protocol != "jmap" : MailAdvancedFields {
                                      incoming-protocol: root.account_protocol;
 diff --git a/ui/models.slint b/ui/models.slint
-index 5100f1d75..b5ab96384 100644
+index 5100f1d75..e09420d4f 100644
 --- a/ui/models.slint
 +++ b/ui/models.slint
-@@ -370,6 +370,9 @@ export struct AccountRow {
+@@ -20,6 +20,14 @@ export struct StorageUsageRow {
+     color: color,
+ }
+ 
++// A certificate accepted via TOFU (Trust On First Use), shown in the
++// network settings page.
++export struct KnownCertRow {
++    host: string,
++    sha256: string,
++    pem: string,
++}
++
+ // Drag payloads are opaque to Slint and stay application-internal. Keeping
+ // the transfer construction, validation, and mutation on one shared global
+ // lets the list and every responsive sidebar use the same DnD contract.
+@@ -370,6 +378,9 @@ export struct AccountRow {
      // IMAP: what downloads ahead of time, "headers", "messages" or
      // "everything" (#253).
      download: string,
