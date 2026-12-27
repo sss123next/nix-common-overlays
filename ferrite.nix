@@ -37,12 +37,12 @@ self: super: {
         owner = "OlaProeis";
         repo = "Ferrite";
         rev = "0.3.2-experimental";
-        hash = "sha256-ZZmS5LwE71WWeLUJ8efIfqaSoTLRGh+B6jQ1MVZ78f8=";
+        hash = "sha256-vI+ERJZB12PLJv1urOphjFQKazRXXFJxsQ5siAc87Js=";
       };
 
       cargoLock.lockFile = fetchurl {
         url = "https://raw.githubusercontent.com/OlaProeis/Ferrite/0.3.2-experimental/Cargo.lock";
-        hash = "sha256-yFmTS9QcWSMuxy8G39MJOC532EhAj1f4W6QMcmgICkY=";
+        hash = "sha256-3atgPMKC97mq9+RgJDUdwGA3RnWrNdJS/d8LfP7LYcw=";
       };
 
       nativeBuildInputs = [ pkg-config makeWrapper ]
