@@ -12,16 +12,16 @@ self: super: {
     in
     rustPlatform.buildRustPackage {
       pname = "flectar-mail";
-      version = "0.1.0-unstable-2026-11-24-r1";
+      version = "0.1.0-unstable-2026-12-27-r1";
 
       src = fetchgit {
         url = "https://github.com/flectar/mail";
-        rev = "3c8138d72b5f16b6cebb542528b6f9fd5f021235";
-        sha256 = "sha256-k/SmWxkY/Ugy4ksUTUICsSnzV99T4ac3Ei+Iiv3wEOc=";
+        rev = "62ac30f630204803eb99c9bd80251f59a30cbfb2";
+        sha256 = "sha256-XAjvk2xuv/Jwg8GiClM+UPeJLqH/j//wSUbu8XgI6rY=";
         fetchSubmodules = true;
       };
 
-      cargoHash = "sha256-sNLuODHSxPJ/ZpJwKR47m46L7GyreKsUUFDpNq3EmpQ=";
+      cargoHash = "sha256-2CZkcRqWq/7t6B0tLHXZziAKVuCARCksswpwb8j7mJw=";
 
       patches = [
         ./patches/flectar-mail/0001-add-caching-credential-store.patch

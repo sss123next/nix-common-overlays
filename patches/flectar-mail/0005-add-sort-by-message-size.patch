@@ -1,5 +1,5 @@
 diff --git a/crates/flectar-mail-core/src/db/repo/list_orders.rs b/crates/flectar-mail-core/src/db/repo/list_orders.rs
-index f447f57..be7daa6 100644
+index f447f5784..be7daa698 100644
 --- a/crates/flectar-mail-core/src/db/repo/list_orders.rs
 +++ b/crates/flectar-mail-core/src/db/repo/list_orders.rs
 @@ -16,13 +16,13 @@ pub fn oldest_first(conn: &Connection) -> Result<Vec<String>> {
@@ -19,18 +19,18 @@ index f447f57..be7daa6 100644
                  ListOwner::Unified => (None, None, None),
                  ListOwner::Account(id) => (Some(id), None, None),
 diff --git a/crates/flectar-mail-core/src/db/repo/threads.rs b/crates/flectar-mail-core/src/db/repo/threads.rs
-index 1107464..89d5e7b 100644
+index 791156cf7..1ef562b96 100644
 --- a/crates/flectar-mail-core/src/db/repo/threads.rs
 +++ b/crates/flectar-mail-core/src/db/repo/threads.rs
-@@ -42,6 +42,7 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
-                 is_inline: false,
-             }),
-         attachment_total: row.get("attachment_total")?,
+@@ -37,6 +37,7 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
+         rights: RowRights::ALL,
+         in_trash: InTrash::None,
+         archivable: Archivable::None,
 +        size: row.get("size")?,
      })
  }
  
-@@ -328,6 +329,10 @@ impl ListOrder {
+@@ -569,6 +570,10 @@ impl ListOrder {
          match self {
              Self::NewestFirst => "DESC",
              Self::OldestFirst => "ASC",
@@ -41,7 +41,7 @@ index 1107464..89d5e7b 100644
          }
      }
  
-@@ -336,6 +341,10 @@ impl ListOrder {
+@@ -577,6 +582,10 @@ impl ListOrder {
          match self {
              Self::NewestFirst => "<",
              Self::OldestFirst => ">",
@@ -51,49 +51,60 @@ index 1107464..89d5e7b 100644
 +            Self::SmallestFirst => ">",
          }
      }
+ 
+@@ -585,6 +594,10 @@ impl ListOrder {
+         match self {
+             Self::NewestFirst => ">=",
+             Self::OldestFirst => "<=",
++            // Size-based cursors are not yet implemented; fall back to
++            // date-based pagination.
++            Self::LargestFirst => "<=",
++            Self::SmallestFirst => ">=",
+         }
+     }
  }
-@@ -694,6 +703,7 @@ fn message_summary_from_row(row: &Row) -> rusqlite::Result<MessageSummary> {
-                 is_inline: false,
-             }),
-         attachment_total: row.get("attachment_total")?,
+@@ -1447,6 +1460,7 @@ fn message_summary_from_row(row: &Row) -> rusqlite::Result<MessageSummary> {
+         rights: RowRights::ALL,
+         in_trash: InTrash::None,
+         archivable: Archivable::None,
 +        size: row.get("size")?,
      })
  }
  
-@@ -708,7 +718,7 @@ const MESSAGE_SUMMARY_SELECT: &str = "
-              AS account_addresses,
-            COALESCE(m.local_subject_prefix, '') || m.subject AS subject,
-            m.snippet, m.from_name, m.from_addr, m.to_json, m.date,
+@@ -1471,7 +1485,7 @@ const MESSAGE_SUMMARY_SELECT: &str = concat!(
+                  AND si.email = m.from_addr COLLATE NOCASE
+            ) THEN '[' || m.to_json || ',' || m.cc_json || ',' || m.bcc_json || ']' END AS sent_to,
+            m.date,
 -           m.is_read, m.is_starred, m.is_draft, m.is_outgoing, m.has_attachments, m.importance,
 +           m.is_read, m.is_starred, m.is_draft, m.is_outgoing, m.has_attachments, m.importance, m.size,
             (m.message_id IS NOT NULL AND EXISTS (
                 SELECT 1 FROM message_refs mr
-                JOIN messages reply ON reply.id = mr.message_id
+                CROSS JOIN messages reply ON reply.id = mr.message_id
 diff --git a/crates/flectar-mail-core/src/models.rs b/crates/flectar-mail-core/src/models.rs
-index 45c5dd7..812a362 100644
+index 05cbad0eb..7a2131dad 100644
 --- a/crates/flectar-mail-core/src/models.rs
 +++ b/crates/flectar-mail-core/src/models.rs
-@@ -1552,6 +1552,9 @@ pub struct ThreadSummary {
-     pub first_attachment: Option<AttachmentMeta>,
-     /// How many files the thread holds.
-     pub attachment_total: i64,
+@@ -2324,6 +2324,9 @@ pub struct ThreadSummary {
+     pub rights: RowRights,
+     pub in_trash: InTrash,
+     pub archivable: Archivable,
 +    /// The message's RFC 2822 size in bytes (from the IMAP RFC822.SIZE or
 +    /// JMAP size), or `None` for local mail whose body hasn't been fetched.
 +    pub size: Option<i64>,
  }
  
- /// Whether mail lists show conversations or each message on its own, like
-@@ -1601,6 +1604,9 @@ pub struct MessageSummary {
-     /// The message's first file. Inline images are not files.
-     pub first_attachment: Option<AttachmentMeta>,
-     pub attachment_total: i64,
+ /// What the user may do with the mail of a list row, as the folders it is in
+@@ -2480,6 +2483,9 @@ pub struct MessageSummary {
+     pub rights: RowRights,
+     pub in_trash: InTrash,
+     pub archivable: Archivable,
 +    /// The message's RFC 2822 size in bytes (from the IMAP RFC822.SIZE or
 +    /// JMAP size), or `None` for local mail whose body hasn't been fetched.
 +    pub size: Option<i64>,
  }
  
  #[derive(Debug, Clone, Serialize, Deserialize)]
-@@ -2126,6 +2132,8 @@ pub enum ListOrder {
+@@ -3121,6 +3127,8 @@ pub enum ListOrder {
      #[default]
      NewestFirst,
      OldestFirst,
@@ -102,7 +113,7 @@ index 45c5dd7..812a362 100644
  }
  
  impl ListOrder {
-@@ -2135,8 +2143,20 @@ impl ListOrder {
+@@ -3130,8 +3138,20 @@ impl ListOrder {
          match self {
              Self::NewestFirst => Self::OldestFirst,
              Self::OldestFirst => Self::NewestFirst,
@@ -124,36 +135,36 @@ index 45c5dd7..812a362 100644
  
  /// What a mail list's saved order belongs to. The order goes when its
 diff --git a/src/mail.rs b/src/mail.rs
-index c5174e8..d36bd12 100644
+index cbe5068a6..93000902d 100644
 --- a/src/mail.rs
 +++ b/src/mail.rs
-@@ -140,6 +140,8 @@ pub struct MailMessage {
-     /// list; `attachments` holds the open message's files.
-     pub first_attachment: Option<flectar_mail_core::models::AttachmentMeta>,
-     pub attachment_total: i64,
+@@ -202,6 +202,8 @@ pub struct MailMessage {
+     /// loaded: mail that arrived since pushed it further down than a refresh
+     /// reads. Only the list's last row is ever this.
+     pub detached: bool,
 +    /// The message's RFC 2822 size in bytes, or `None` when unknown.
 +    pub size: Option<i64>,
  }
  
  impl MailMessage {
-@@ -193,6 +195,7 @@ impl MailMessage {
-             account_uses_labels: false,
+@@ -273,6 +275,7 @@ impl MailMessage {
              first_attachment: None,
              attachment_total: 0,
+             detached: false,
 +            size: None,
          }
      }
- }
-@@ -461,6 +464,8 @@ pub struct CoreMailSource {
-     grouping: Arc<std::sync::Mutex<MailGrouping>>,
+ 
+@@ -931,6 +934,8 @@ pub struct CoreMailSource {
      /// The lists shown oldest first; every other list is newest first.
      oldest_first: Arc<std::sync::Mutex<std::collections::HashSet<Scope>>>,
+     pub(crate) repeated_ends: Arc<crate::repeated_ends::RepeatedEnds>,
 +    /// The lists shown sorted by size; every other list sorts by date.
 +    sort_by_size: Arc<std::sync::Mutex<std::collections::HashSet<Scope>>>,
  }
  
  /// Accounts changed outside the window, such as on another device through
-@@ -543,14 +548,30 @@ impl CoreMailSource {
+@@ -1013,14 +1018,30 @@ impl CoreMailSource {
  
      /// The order `scope` lists its mail in.
      pub fn order(&self, scope: Scope) -> ListOrder {
@@ -189,7 +200,7 @@ index c5174e8..d36bd12 100644
          }
      }
  
-@@ -563,9 +584,31 @@ impl CoreMailSource {
+@@ -1033,9 +1054,31 @@ impl CoreMailSource {
                  .oldest_first
                  .lock()
                  .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -223,7 +234,7 @@ index c5174e8..d36bd12 100644
              };
              if !changed {
                  return false;
-@@ -579,12 +622,16 @@ impl CoreMailSource {
+@@ -1059,12 +1102,16 @@ impl CoreMailSource {
      }
  
      /// Keep `scope` in `order` for later sessions. Fails for a list whose
@@ -245,15 +256,15 @@ index c5174e8..d36bd12 100644
      }
  
      fn profile_accounts(&self) -> Option<Arc<[i64]>> {
-@@ -660,6 +707,7 @@ impl CoreMailSource {
-             profile_accounts: Arc::default(),
+@@ -1166,6 +1213,7 @@ impl CoreMailSource {
              grouping: Arc::default(),
              oldest_first: Arc::new(std::sync::Mutex::new(oldest_first)),
+             repeated_ends: Arc::default(),
 +            sort_by_size: Arc::default(),
          })
      }
  
-@@ -4129,8 +4177,8 @@ pub fn cursor_before_row(row: &MailMessage, order: ListOrder) -> MailCursor {
+@@ -6022,8 +6070,8 @@ pub fn cursor_before_row(row: &MailMessage, order: ListOrder) -> MailCursor {
  /// whole numbers, so that leaves out no other row.
  pub fn cursor_before(grouping: MailGrouping, time: i64, id: i64, order: ListOrder) -> MailCursor {
      let id = match order {
@@ -264,44 +275,44 @@ index c5174e8..d36bd12 100644
      };
      row_cursor(grouping, time, id)
  }
-@@ -4361,6 +4409,7 @@ fn summary_to_message(
-             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
+@@ -6290,6 +6338,7 @@ fn summary_to_message(
          first_attachment: thread.first_attachment,
          attachment_total: thread.attachment_total,
+         detached: false,
 +        size: None,
      })
  }
  
-@@ -4490,6 +4539,7 @@ fn message_summary_to_message(
-             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
+@@ -6430,6 +6479,7 @@ fn message_summary_to_message(
          first_attachment: message.first_attachment,
          attachment_total: message.attachment_total,
+         detached: false,
 +        size: message.size,
      })
  }
  
-@@ -4626,6 +4676,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
-         account_uses_labels: row.account_uses_labels,
+@@ -6635,6 +6685,7 @@ fn detail_to_message(
          first_attachment: row.first_attachment.clone(),
          attachment_total: row.attachment_total,
+         detached: false,
 +        size: row.size,
-     }
- }
- 
-@@ -5194,6 +5245,7 @@ mod tests {
-             verification_code: None,
-             first_attachment: None,
-             attachment_total: 0,
+     };
+     let mut shown = with_send(shown, send);
+     // Also of one sent at once, which isn't among the scheduled ones.
+@@ -7373,6 +7424,7 @@ mod tests {
+             rights: Default::default(),
+             in_trash: Default::default(),
+             archivable: Default::default(),
 +            size: None,
          }
      }
  
 diff --git a/src/mail_groups.rs b/src/mail_groups.rs
-index c47a80a..c6dd116 100644
+index 13418c8fa..1aa0bad0a 100644
 --- a/src/mail_groups.rs
 +++ b/src/mail_groups.rs
-@@ -118,6 +118,25 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
-     now: DateTime<Local>,
+@@ -99,6 +99,25 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
+     first_weekday: Weekday,
  ) -> Vec<MailListEntry> {
      debug_assert_eq!(messages.len(), rows.len());
 +
@@ -326,7 +337,7 @@ index c47a80a..c6dd116 100644
      if !group_by_date {
          return rows
              .iter()
-@@ -146,6 +165,7 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
+@@ -127,6 +146,7 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
              *first = match order {
                  ListOrder::NewestFirst => (*first).max(message.date_ms),
                  ListOrder::OldestFirst => (*first).min(message.date_ms),
@@ -334,7 +345,7 @@ index c47a80a..c6dd116 100644
              };
              group_rows.push(row);
          } else {
-@@ -156,6 +176,7 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
+@@ -137,6 +157,7 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
      match order {
          ListOrder::NewestFirst => ordered.sort_by_key(|(_, first, _)| std::cmp::Reverse(*first)),
          ListOrder::OldestFirst => ordered.sort_by_key(|(_, first, _)| *first),
@@ -343,10 +354,10 @@ index c47a80a..c6dd116 100644
  
      let mut entries = Vec::with_capacity(rows.len() + ordered.len());
 diff --git a/src/mail_view_model.rs b/src/mail_view_model.rs
-index 6b43b53..ff10476 100644
+index 80d2931d4..ced4ff977 100644
 --- a/src/mail_view_model.rs
 +++ b/src/mail_view_model.rs
-@@ -245,8 +245,8 @@ fn add_server_only_note(entries: &mut Vec<MailListEntry>, count: u32, order: Lis
+@@ -427,8 +427,8 @@ fn add_server_only_note(entries: &mut Vec<MailListEntry>, count: u32, order: Lis
          return;
      }
      match order {
@@ -357,51 +368,115 @@ index 6b43b53..ff10476 100644
      }
  }
  
-@@ -602,7 +602,9 @@ pub(super) fn render_current(
-     show_list_title(app, &title);
-     app.set_trash_view(is_trash_scope(scope));
+@@ -919,7 +919,9 @@ pub(super) fn render_current(
      app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
+     app.global::<SwipeSettings>()
+         .set_own_folder(matches!(scope, Scope::Folder(_)));
 -    app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
 +    let list_order = state.borrow().list_order;
 +    app.set_mail_oldest_first(list_order == ListOrder::OldestFirst || list_order == ListOrder::SmallestFirst);
 +    app.set_mail_sort_by_size(list_order == ListOrder::LargestFirst || list_order == ListOrder::SmallestFirst);
      app.set_selected_scope(scope.into());
-     app.set_search_query(query.clone().into());
-     app.set_unified_count(sidebar_badge_text(inbox_count).into());
-@@ -1142,6 +1144,7 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
-                     .map(crate::attachment_controller::list_attachment)
+     // New mail starts from the account the view shows (#571).
+     crate::account_controller::prefer_shown_compose_account(app, &state.borrow());
+@@ -2031,6 +2033,7 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                      .unwrap_or_default(),
                  attachment_total: i32::try_from(email.attachment_total).unwrap_or(i32::MAX),
+                 limits: crate::mail_limits::of(email),
 +                size: email.size.unwrap_or(0).try_into().unwrap_or(0),
                  selected: Some(email.id) == selected_id,
                  checked: checked_ids.contains(&email.id),
              }
-@@ -2209,6 +2212,7 @@ mod tests {
-             account_uses_labels: false,
-             first_attachment: None,
-             attachment_total: 0,
+@@ -3208,6 +3211,7 @@ mod tests {
+             from_trash: false,
+             archivable: Default::default(),
+             archive_list: Default::default(),
 +            size: None,
          }
      }
  
 diff --git a/src/mail_work.rs b/src/mail_work.rs
-index 6d4fed0..dc68e8d 100644
+index a32532f81..111d537e7 100644
 --- a/src/mail_work.rs
 +++ b/src/mail_work.rs
-@@ -335,7 +335,7 @@ pub(super) fn register(
-                     .is_some_and(|work| work.opened_at_row);
-                 if let Some(id) = unseen
-                     && state.pending_selection_opens
--                    && state.list_order == ListOrder::OldestFirst
+@@ -536,6 +536,72 @@ pub(super) fn register(
+             if read_for == generation(&page_state.borrow()) {
+                 show_page(&app, &page_state, &page_runtime, result);
+             }
++            let (replace, moved) = projection.unwrap();
++            if replace {
++                let mut state = page_state.borrow_mut();
++                state.messages = page.messages;
++                state.list_order = page.order;
++                state.window_start = page.start;
++                state.labels = page.labels;
++                state.next_cursor = page.next_cursor;
++                let unseen = state.pending_selection.filter(|id| {
++                    state.next_cursor.is_some() && !state.messages.iter().any(|row| row.id == *id)
++                });
++                // A restored tab whose conversation is not on the first page
++                // looks as far down as one read goes.
++                if unseen.is_some() && state.messages.len() <= PAGE_SIZE {
++                    drop(state);
++                    if let Err(error) = reload(&app, &page_state, &page_runtime, usize::MAX) {
++                        app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
++                    }
++                    continue;
++                }
++                // New mail a notification opens is at the end of a list shown
++                // oldest first, further down than that in a long one. The list
++                // opens at it instead, with the rows before it on request.
++                let opened_at_row = state
++                    .mail_work
++                    .as_ref()
++                    .is_some_and(|work| work.opened_at_row);
++                if let Some(id) = unseen
++                    && state.pending_selection_opens
 +                    && (state.list_order == ListOrder::OldestFirst || state.list_order == ListOrder::SmallestFirst)
-                     && !opened_at_row
-                 {
-                     drop(state);
++                    && !opened_at_row
++                {
++                    drop(state);
++                    if let Err(error) = open_at_row(&app, &page_state, &page_runtime, id) {
++                        app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
++                    }
++                    continue;
++                }
++                // A restored tab reopens its conversation if it is still in
++                // the loaded rows, and otherwise shows an empty reader rather
++                // than an unrelated first row.
++                let opens = std::mem::take(&mut state.pending_selection_opens);
++                let mut open = None;
++                if let Some(work) = state.mail_work.as_mut() {
++                    work.opened_at_row = false;
++                }
++                if let Some(id) = state.pending_selection.take() {
++                    let found = state.messages.iter().any(|row| row.id == id);
++                    state.selected_id = found.then_some(id);
++                    state.preview_closed = !found;
++                    if !found {
++                        state.restore_thread_message = None;
++                    }
++                    open = (found && opens).then_some(id);
++                }
++                drop(state);
++                // A background tab's conversation is opened as it is shown.
++                if let Some(id) = open {
++                    app.invoke_select_email(id);
++                } else if let Err(error) = render_current(&app, &page_state, &page_runtime) {
++                    app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
++                }
++            } else {
++                apply_background_mail_page(&app, &page_state, &page_runtime, page, &moved);
++            }
++            app.set_mail_list_revision(app.get_mail_list_revision().wrapping_add(1));
+         }
+         // A core-event refresh waits while a navigation load runs.
+         app.invoke_drain_core_updates();
 diff --git a/src/main.rs b/src/main.rs
-index 1adee47..f2dd3f2 100644
+index c5498e9f1..cf9f66020 100644
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -1443,8 +1443,8 @@ impl InboxState {
+@@ -2012,8 +2012,8 @@ impl InboxState {
      /// unread mail.
      fn server_only_note(&self) -> u32 {
          let at_old_end = match self.list_order {
@@ -412,7 +487,66 @@ index 1adee47..f2dd3f2 100644
          };
          match self.server_only {
              Some((scope, count))
-@@ -7522,6 +7522,74 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -2286,18 +2286,7 @@ fn desktop_credential_store(
+             path = %store.path().display(),
+             "credential: no D-Bus session in development container; using debug-only plaintext storage"
+         );
+-<<<<<<< ours
+         return Arc::new(store);
+-||||||| base
+-        return Arc::new(
+-            flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore::new(path),
+-        );
+-=======
+-        let store = Arc::new(CachingCredentialStore::new(Arc::new(
+-            flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore::new(path),
+-        )));
+-        return (store.clone() as flectar_mail_core::accounts::credentials::CredentialStoreHandle, Some(store));
+->>>>>>> theirs
+     }
+     let inner: flectar_mail_core::accounts::credentials::CredentialStoreHandle = {
+         #[cfg(all(linux_desktop, feature = "flatpak"))]
+@@ -6754,7 +6743,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+             retry_metrics.clone(),
+         );
+     });
+-<<<<<<< ours
+     // The launch failure screen repairs the damaged mail database (#948).
+     // No core has it open, and a repair that went well starts the launch
+     // again.
+@@ -6911,30 +6899,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+             platform.paths.clone(),
+             platform.credentials.clone(),
+             platform.oauth_redirects.clone(),
++            platform.credential_cache.clone(),
+             startup_tx,
+             startup_metrics.clone(),
+         );
+     }
+-||||||| base
+-    spawn_startup_load(
+-        &runtime,
+-        platform.paths.clone(),
+-        platform.credentials.clone(),
+-        platform.oauth_redirects.clone(),
+-        startup_tx,
+-        startup_metrics.clone(),
+-    );
+-=======
+-    spawn_startup_load(
+-        &runtime,
+-        platform.paths.clone(),
+-        platform.credentials.clone(),
+-        platform.oauth_redirects.clone(),
+-        platform.credential_cache.clone(),
+-        startup_tx,
+-        startup_metrics.clone(),
+-    );
+->>>>>>> theirs
+ 
+     render_current(&app, &state, &runtime)?;
+ 
+@@ -9797,6 +9766,74 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
  
      // Turning a list around is like opening it again: it starts over at the
      // top, in the new order, and keeps that order from now on.
@@ -487,7 +621,7 @@ index 1adee47..f2dd3f2 100644
      let app_weak = app.as_weak();
      let state_for_order = Rc::clone(&state);
      let runtime_for_order = runtime.clone();
-@@ -7531,11 +7599,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -9806,11 +9843,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
          let Some(app) = app_weak.upgrade() else {
              return;
          };
@@ -499,7 +633,7 @@ index 1adee47..f2dd3f2 100644
          let (core, scope) = {
              let state = state_for_order.borrow();
              (state.core.clone().filter(|_| state.using_core), state.scope)
-@@ -7543,7 +7606,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -9818,7 +9850,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
          let Some(core) = core else {
              return;
          };
@@ -515,7 +649,7 @@ index 1adee47..f2dd3f2 100644
              return;
          }
          mail_pagination_generation_for_order
-@@ -7570,7 +7640,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -9845,7 +9884,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
          }
          let app = app.as_weak();
          runtime_for_order.spawn(async move {
@@ -525,30 +659,30 @@ index 1adee47..f2dd3f2 100644
                      app.set_render_status(UiMessage::detail(
                          "Could not save the order of this list: {}",
 diff --git a/src/startup.rs b/src/startup.rs
-index 808da60..6c3070f 100644
+index f84e9bf32..f3da2a71a 100644
 --- a/src/startup.rs
 +++ b/src/startup.rs
-@@ -163,6 +163,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
-             account_uses_labels: message.account_uses_labels,
+@@ -208,6 +208,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
              first_attachment: None,
              attachment_total: 0,
+             detached: false,
 +            size: None,
          }
      }
  }
-@@ -1464,6 +1465,7 @@ mod warm_start_tests {
-                 is_inline: false,
-             }),
-             attachment_total: 1,
+@@ -2142,6 +2143,7 @@ mod warm_start_tests {
+             from_trash: false,
+             archivable: Default::default(),
+             archive_list: Default::default(),
 +            size: None,
          }
      }
  
 diff --git a/ui/app.slint b/ui/app.slint
-index e005952..a932697 100644
+index a284f6f99..5bc34fcfd 100644
 --- a/ui/app.slint
 +++ b/ui/app.slint
-@@ -1084,6 +1084,7 @@ export component AppWindow inherits Window {
+@@ -1466,6 +1466,7 @@ export component AppWindow inherits Window {
      callback search_changed(string);
      callback set_search_filter(string);
      callback set_mail_oldest_first(bool);
@@ -556,7 +690,7 @@ index e005952..a932697 100644
      callback select_scope(string);
      callback toggle_folder(int, bool);
      callback toggle_sidebar_section(string, bool);
-@@ -1382,6 +1383,8 @@ export component AppWindow inherits Window {
+@@ -1863,6 +1864,8 @@ export component AppWindow inherits Window {
      in property <string> search_filter: "All mail";
      // The mail list shows its oldest mail first.
      in property <bool> mail_oldest_first: false;
@@ -565,27 +699,27 @@ index e005952..a932697 100644
      // Tighter mail list rows, and how many lines of each message's text
      // they show (0 to 3).
      in-out property <bool> mail_compact_rows: false;
-@@ -2067,6 +2070,7 @@ export component AppWindow inherits Window {
+@@ -3031,6 +3034,7 @@ export component AppWindow inherits Window {
              search_query <=> root.search_query;
              search_filter: root.search_filter;
              mail_oldest_first: root.mail_oldest_first;
 +            mail_sort_by_size: root.mail_sort_by_size;
              mail_compact_rows: root.mail_compact_rows;
              mail_preview_lines: root.mail_preview_lines;
-             selected_sender: root.selected_sender;
-@@ -2136,6 +2140,7 @@ export component AppWindow inherits Window {
+             sync_in_progress: root.sync_in_progress;
+@@ -3077,6 +3081,7 @@ export component AppWindow inherits Window {
              search_changed(query) => { root.search_changed(query); }
              set_search_filter(filter) => { root.set_search_filter(filter); }
              set_mail_oldest_first(oldest) => { root.set_mail_oldest_first(oldest); }
 +            set_mail_sort_by_size(by_size) => { root.set_mail_sort_by_size(by_size); }
              select_scope(scope) => { root.select_scope(scope); }
              toggle_sidebar_section(key, open) => { root.toggle_sidebar_section(key, open); }
-             toggle_folder(id, expanded) => { root.toggle_folder(id, expanded); }
+             toggle_all_accounts => { root.toggle_all_accounts(); }
 diff --git a/ui/components/workspace-layout.slint b/ui/components/workspace-layout.slint
-index fd00e96..10c3a2a 100644
+index bb762076c..b2165dbfc 100644
 --- a/ui/components/workspace-layout.slint
 +++ b/ui/components/workspace-layout.slint
-@@ -329,6 +329,10 @@ export component WorkspaceSearchToolbar inherits Rectangle {
+@@ -434,6 +434,10 @@ export component WorkspaceSearchToolbar inherits Rectangle {
      in property <bool> show-sort: false;
      in property <bool> sort-enabled: true;
      in property <bool> oldest-first: false;
@@ -596,7 +730,7 @@ index fd00e96..10c3a2a 100644
      // Save search… at the end of the menu, for fields whose searches can be
      // kept in the sidebar.
      in property <bool> show-save-search: false;
-@@ -344,6 +348,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
+@@ -460,6 +464,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
      callback submitted(string);
      callback filter-selected(string);
      callback sort-selected(/* oldest first */ bool);
@@ -604,71 +738,77 @@ index fd00e96..10c3a2a 100644
      callback save-search;
      callback search-tips;
      callback leading-clicked;
-@@ -446,15 +451,42 @@ export component WorkspaceSearchToolbar inherits Rectangle {
-                         title: @tr("Newest first");
-                         enabled: root.sort-enabled;
-                         checkable: true;
--                        checked: !root.oldest-first;
--                        activated => { root.sort-selected(false); }
-+                        checked: !root.sort-by-size && !root.oldest-first;
-+                        activated => {
-+                            if root.sort-by-size { root.sort-by-size-selected(false); }
-+                            root.sort-selected(false);
-+                        }
-                     }
-                     if root.show-sort : MenuItem {
-                         title: @tr("Oldest first");
-                         enabled: root.sort-enabled;
-                         checkable: true;
--                        checked: root.oldest-first;
--                        activated => { root.sort-selected(true); }
-+                        checked: !root.sort-by-size && root.oldest-first;
-+                        activated => {
-+                            if root.sort-by-size { root.sort-by-size-selected(false); }
-+                            root.sort-selected(true);
-+                        }
-+                    }
-+                    if root.show-sort : MenuSeparator {}
-+                    if root.show-sort : MenuItem {
-+                        title: @tr("Largest first");
-+                        enabled: root.sort-enabled;
-+                        checkable: true;
-+                        checked: root.sort-by-size && !root.oldest-first;
-+                        activated => {
-+                            root.sort-by-size-selected(true);
-+                            root.sort-selected(false);
-+                        }
-+                    }
-+                    if root.show-sort : MenuItem {
-+                        title: @tr("Smallest first");
-+                        enabled: root.sort-enabled;
-+                        checkable: true;
-+                        checked: root.sort-by-size && root.oldest-first;
-+                        activated => {
-+                            root.sort-by-size-selected(true);
-+                            root.sort-selected(true);
-+                        }
-                     }
-                     if root.show-save-search : MenuSeparator {}
-                     if root.show-save-search : MenuItem {
+@@ -590,7 +595,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
+                         hidden: !root.show-sort,
+                         disabled: !root.sort-enabled,
+                         checkable: true,
+-                        checked: !root.oldest-first,
++                        checked: !root.sort-by-size && !root.oldest-first,
+                     },
+                     {
+                         id: "oldest",
+@@ -599,7 +604,25 @@ export component WorkspaceSearchToolbar inherits Rectangle {
+                         hidden: !root.show-sort,
+                         disabled: !root.sort-enabled,
+                         checkable: true,
+-                        checked: root.oldest-first,
++                        checked: !root.sort-by-size && root.oldest-first,
++                    },
++                    {
++                        id: "largest",
++                        title: @tr("Largest first"),
++                        group: 1,
++                        hidden: !root.show-sort,
++                        disabled: !root.sort-enabled,
++                        checkable: true,
++                        checked: root.sort-by-size && !root.oldest-first,
++                    },
++                    {
++                        id: "smallest",
++                        title: @tr("Smallest first"),
++                        group: 1,
++                        hidden: !root.show-sort,
++                        disabled: !root.sort-enabled,
++                        checkable: true,
++                        checked: root.sort-by-size && root.oldest-first,
+                     },
+                     { id: "save-search", title: @tr("Save search…"), group: 2, hidden: !root.show-save-search, disabled: root.text == "" },
+                     { id: "search-tips", title: @tr("Search tips"), group: 3, hidden: !root.show-search-tips },
+@@ -609,8 +632,16 @@ export component WorkspaceSearchToolbar inherits Rectangle {
+                     if index >= 0 {
+                         root.filter-selected(id);
+                     } else if id == "newest" {
++                        if root.sort-by-size { root.sort-by-size-selected(false); }
+                         root.sort-selected(false);
+                     } else if id == "oldest" {
++                        if root.sort-by-size { root.sort-by-size-selected(false); }
++                        root.sort-selected(true);
++                    } else if id == "largest" {
++                        root.sort-by-size-selected(true);
++                        root.sort-selected(false);
++                    } else if id == "smallest" {
++                        root.sort-by-size-selected(true);
+                         root.sort-selected(true);
+                     } else if id == "save-search" {
+                         root.save-search();
 diff --git a/ui/models.slint b/ui/models.slint
-index cf451f3..5100f1d 100644
+index 7edf86c87..36a3abfd7 100644
 --- a/ui/models.slint
 +++ b/ui/models.slint
-@@ -204,6 +204,8 @@ export struct EmailRow {
-     // The conversation's first file, and how many files it holds.
+@@ -268,6 +268,8 @@ export struct EmailRow {
      attachment: ListAttachment,
      attachment_total: int,
+     limits: MailLimits,
 +    // The message's size in bytes, for sorting and display; 0 when unknown.
 +    size: int,
      selected: bool,
      checked: bool,
  }
 diff --git a/ui/views/mail-list-pane.slint b/ui/views/mail-list-pane.slint
-index 20cd3cf..e1fc0dd 100644
+index 0fe6f4e89..b7c1b8a13 100644
 --- a/ui/views/mail-list-pane.slint
 +++ b/ui/views/mail-list-pane.slint
-@@ -470,6 +470,7 @@ export component MailListPane inherits FocusScope {
+@@ -503,6 +503,7 @@ export component MailListPane inherits FocusScope {
      in property <string> search_filter: "All mail";
      // The list shows its oldest mail first.
      in property <bool> oldest_first: false;
@@ -676,7 +816,7 @@ index 20cd3cf..e1fc0dd 100644
      in property <bool> sync_in_progress: false;
      // An account's checks fail, as its sidebar heading shows.
      in property <bool> account-problem: false;
-@@ -506,6 +507,7 @@ export component MailListPane inherits FocusScope {
+@@ -546,6 +547,7 @@ export component MailListPane inherits FocusScope {
      callback search_changed(string);
      callback set_search_filter(string);
      callback set_oldest_first(bool);
@@ -684,19 +824,38 @@ index 20cd3cf..e1fc0dd 100644
      callback load_more();
      callback load_earlier();
      callback sync_mail();
-@@ -868,7 +870,8 @@ export component MailListPane inherits FocusScope {
-                             show-sort: true;
-                             sort-enabled: root.search_query == "";
-                             oldest-first: root.oldest_first;
--                            filter-active: root.search_filter != "All mail" || root.oldest_first;
+@@ -1275,6 +1277,28 @@ export component MailListPane inherits FocusScope {
+                             action-icon: Icons.compose-filled;
+                             action-tooltip: @tr("New email");
+                             action-accessible-id: "mail-compose-button";
++                            text <=> root.search_query;
++                            placeholder-text: @tr("Search mail");
++                            filters: [
++                                { title: @tr("All mail"), value: "All mail" },
++                                { title: @tr("Unread"), value: "Unread" },
++                                { title: @tr("Starred"), value: "Starred" },
++                                { title: @tr("Has attachments"), value: "Has attachments" },
++                            ];
++                            selected-filter: root.search_filter;
++                            // Search results span folders and stay newest first.
++                            show-sort: true;
++                            sort-enabled: root.search_query == "";
++                            oldest-first: root.oldest_first;
 +                            sort-by-size: root.sort_by_size;
 +                            filter-active: root.search_filter != "All mail" || root.oldest_first || root.sort_by_size;
-                             filter-tooltip: @tr("Filter and sort mail");
-                             filter-accessible-id: "mail-filter-button";
-                             show-save-search: true;
-@@ -892,6 +895,12 @@ export component MailListPane inherits FocusScope {
-                                     root.reset-pagination();
-                                 }
++                            filter-tooltip: @tr("Filter and sort mail");
++                            filter-accessible-id: "mail-filter-button";
++                            show-save-search: true;
++                            show-search-tips: true;
++                            refresh-enabled: !root.sync_in_progress;
++                            refresh-tooltip: root.sync_in_progress ? @tr("Synchronizing mail") : @tr("Check for new mail");
++                            refresh-accessible-id: "mail-refresh-button";
+                             leading-clicked => {
+                                 if (root.single-pane-navigation) {
+                                     root.open_folders();
+@@ -1342,6 +1366,15 @@ export component MailListPane inherits FocusScope {
+                                 // Moving the keyboard into the bars brings them back.
+                                 keyboard-entered => { bars-scroll.show(); }
                              }
 +                            sort-by-size-selected(by-size) => {
 +                                if by-size != root.sort_by_size {
@@ -704,22 +863,25 @@ index 20cd3cf..e1fc0dd 100644
 +                                    root.reset-pagination();
 +                                }
 +                            }
-                             refresh => { root.sync_mail(); }
-                             save-search => { SavedSearchUi.start-save(); }
-                             search-tips => { search-tips-popup.show(); }
++                            refresh => { root.sync_mail(); }
++                            save-search => { SavedSearchUi.start-save(); }
++                            search-tips => { search-tips-popup.show(); }
+                         }
+ 
+                         search-tips-popup := PopupWindow {
 diff --git a/ui/views/mail-view.slint b/ui/views/mail-view.slint
-index 86bbe75..e6d511a 100644
+index 990825961..5e383d261 100644
 --- a/ui/views/mail-view.slint
 +++ b/ui/views/mail-view.slint
-@@ -57,6 +57,7 @@ export component MailView inherits FocusScope {
+@@ -58,6 +58,7 @@ export component MailView inherits FocusScope {
      in-out property <string> search_query: "";
      in property <string> search_filter: "All mail";
      in property <bool> mail_oldest_first: false;
 +    in property <bool> mail_sort_by_size: false;
      in property <bool> mail_compact_rows: false;
      in property <int> mail_preview_lines: 1;
-     in property <string> selected_sender: "";
-@@ -152,6 +153,7 @@ export component MailView inherits FocusScope {
+     in property <bool> sync_in_progress: false;
+@@ -162,6 +163,7 @@ export component MailView inherits FocusScope {
      callback search_changed(string);
      callback set_search_filter(string);
      callback set_mail_oldest_first(bool);
@@ -727,7 +889,246 @@ index 86bbe75..e6d511a 100644
      callback select_scope(string);
      callback toggle_folder(int, bool);
      callback toggle_sidebar_section(string, bool);
-@@ -412,6 +414,7 @@ export component MailView inherits FocusScope {
+@@ -392,6 +394,238 @@ export component MailView inherits FocusScope {
+     }
+     changed compact => { root.follow-layout(); }
+ 
++        HorizontalBox {
++            visible: root.active_view == "mail" && !root.single-pane;
++            x: 0px;
++            y: 0px;
++            width: parent.width;
++            height: parent.height;
++            padding-top: 0px;
++            padding-right: 0px;
++            padding-bottom: 0px;
++            padding-left: 0px;
++            spacing: 0px;
++
++            if root.active_view == "mail" && !root.single-pane : MailSidebar {
++                request-mark-all-read(scope, name) => { root.request_mark_all_read(scope, name); }
++                show-profiles: root.profiles-in-sidebar;
++                profiles: root.mail_profiles;
++                active-profile: root.active_mail_profile;
++                account-count: root.account_count;
++                choose-profile(id) => { root.select_mail_profile(id); }
++                create-profile => { root.create_mail_profile(); }
++                manage-profiles => {
++                    root.open-settings("Accounts");
++                }
++                height: parent.height;
++                touch-mode: false;
++                rows: root.sidebar_rows;
++                scroll-y <=> root.sidebar-scroll-y;
++                unified-count: root.unified_count;
++                sync-in-progress: root.sync_in_progress;
++                selected-scope: root.selected_scope;
++                filter-query <=> root.folder_filter_query;
++                monochrome-icons: root.monochrome_sidebar_icons;
++                collapsed <=> root.mail_sidebar_collapsed;
++                background-color: root.sidebar-bg;
++                hover-background: root.muted-control-bg;
++                selection-background: root.accent-soft;
++                accent-color: root.accent;
++                title-color: root.title-color;
++                body-color: root.body-text;
++                muted-color: root.muted-text;
++                select-scope(scope) => { root.select_scope(scope); }
++                toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
++                toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
++                filter-folders(query) => { root.filter_folders(query); }
++                request-create-folder(account-id, parent-id, parent-name) => { root.request_folder_create(account-id, parent-id, parent-name); }
++                request-create-label(account-id, account-name, parent-id, parent-path) => {
++                    root.request_label_create(account-id, account-name, parent-id, parent-path);
++                }
++                request-rename-folder(id, name) => { root.request_folder_rename(id, name); }
++                request-delete-folder(id, name) => { root.request_folder_delete(id, name); }
++                request-empty-trash(account-id) => { root.request_empty_trash(account-id); }
++                request-rename-label(id, name, color, account, global) => { root.request_label_rename(id, name, color, account, global); }
++                request-delete-label(id, name, account, global, has-children) => {
++                    root.request_label_delete(id, name, account, global, has-children);
++                }
++                sync-account(account-id) => { root.sync_account(account-id); }
++                sign-in-account(account-id) => { root.sign-in-again(account-id); }
++                compose => { root.open_compose(); }
++                manage-accounts => {
++                    root.open-settings("Accounts");
++                }
++                account-settings(account-id) => { root.show-account-settings(account-id); }
++            }
++
++            desktop-list-pane := MailListPane {
++                restores-scroll: !root.single-pane;
++                width: root.effective-list-pane-width;
++                show-avatars: root.show-avatars;
++                loading: root.loading;
++                emails: root.emails;
++                list_entries: root.list_entries;
++                group_mail_by_date: root.group_mail_by_date;
++                selected_scope: root.selected_scope;
++                scope_title: root.selected_scope_title;
++                trash_view: root.trash_view;
++                search_query <=> root.search_query;
++                search_filter: root.search_filter;
++                oldest_first: root.mail_oldest_first;
++                sort_by_size: root.mail_sort_by_size;
++                compact-rows: root.mail_compact_rows;
++                preview-lines: root.mail_preview_lines;
++                sync_in_progress: root.sync_in_progress;
++                account-problem: root.account_problem;
++                can_load_more: root.can_load_more;
++                loading_more: root.loading_more;
++                content_revision: root.list_content_revision;
++                selection-count: root.selection-count;
++                mail_sidebar_collapsed <=> root.mail_sidebar_collapsed;
++                accent: root.accent;
++                accent-soft: root.accent-soft;
++                avatar-bg: root.avatar-bg;
++                avatar-selected-bg: root.avatar-selected-bg;
++                body-text: root.body-text;
++                border: root.border;
++                border-subtle: root.border-subtle;
++                control-bg: root.control-bg;
++                faint-text: root.faint-text;
++                heading: root.heading;
++                muted-control-bg: root.muted-control-bg;
++                muted-text: root.muted-text;
++                secondary-text: root.secondary-text;
++                selected-row: root.selected-row;
++                surface: root.surface;
++                title-color: root.title-color;
++                select_email(id) => { root.select_email(id); }
++                open_email(id) => { root.select_email(id); root.focus-reader(); }
++                search_changed(query) => { root.search_changed(query); }
++                set_search_filter(filter) => { root.set_search_filter(filter); }
++                set_oldest_first(oldest) => { root.set_mail_oldest_first(oldest); }
++                set_sort_by_size(by_size) => { root.set_mail_sort_by_size(by_size); }
++                load_more => { root.load_more(); }
++                load_earlier => { root.load_earlier_mail(); }
++                sync_mail => { root.sync_mail(); }
++                check_mail_in_view => { root.check_mail_in_view(); }
++                open_compose => { root.open_compose(); }
++                message_action_for_email(id, action) => {
++                    root.message_action_for_email(id, action);
++                }
++                bulk_message_action(action) => { root.bulk_message_action(action); }
++                edit-as-new => { root.compose_message_action("edit_as_new"); }
++                toggle_mail_group(key) => { root.toggle_mail_group(key); }
++                open-mail-history => {
++                    root.open-settings("Accounts");
++                }
++                set_email_checked(id, checked) => { root.set_email_checked(id, checked); }
++                set_all_emails_checked(checked) => { root.set_all_emails_checked(checked); }
++            }
++
++            WorkspacePaneResizeHandle {
++                leading-width: root.effective-list-pane-width;
++                maximum-leading-width: root.list-pane-maximum-width;
++                divider-color: root.border;
++                active-color: root.accent;
++                accessibility-label: @tr("Message list width");
++                resizing(width) => { root.list-pane-width = width; }
++                resize-finished(width) => {
++                    root.list-pane-width = width;
++                    root.list-pane-width-committed(width);
++                }
++            }
++
++            desktop-reading-pane := MailReadingPane {
++                shown: !root.single-pane;
++                show-avatars: root.show-avatars;
++                // This is the flexible column. Explicit constraints prevent
++                // the subject's wrapping width from becoming a hard maximum,
++                // so every pixel reclaimed from a collapsing sidebar belongs
++                // to the message surface instead of the window background.
++                min-width: 0px;
++                preferred-width: 0px;
++                max-width: root.width;
++                horizontal-stretch: 1;
++                print_supported: root.print_supported;
++                window-width: root.width;
++                email_tiles: root.email_tiles;
++                email_links: root.email_links;
++                thread-messages: root.thread_messages;
++                selected-thread-index: root.selected_thread_index;
++                selected_sender: root.selected_sender;
++                selected_address: root.selected_address;
++                selected_subject: root.selected_subject;
++                selected_time: root.selected_time;
++                selected_to: root.selected_to;
++                selected_details: root.selected_details;
++                selected_label: root.selected_label;
++                mail_labels: root.mail_labels;
++                mail-label-results: root.mail_label_results;
++                selected-label-count: root.selected_mail_label_count;
++                selected-account-uses-labels: root.selected_account_uses_labels;
++                selected_initials: root.selected_initials;
++                selected_favicon: root.selected_favicon;
++                selected_has_favicon: root.selected_has_favicon;
++                selected_plain_text: root.selected_plain_text;
++                selected_source: root.selected_source;
++                selected_text: root.selected_text;
++                has_selection: root.has_selection;
++                clipboard_request: root.clipboard_request;
++                clipboard_request_id: root.clipboard_request_id;
++                has_selected: root.has_selected;
++                previous-email-id: root.previous-email-id;
++                next-email-id: root.next-email-id;
++                selected_starred: root.selected_starred;
++                selected_unread: root.selected_unread;
++                selected_is_draft: root.selected_is_draft;
++                trash_view: root.trash_view;
++                request_empty_trash => { root.request_empty_trash(-1); }
++                selected_sender_verification: root.selected_sender_verification;
++                remote-images-blocked: root.remote-images-blocked;
++                text_mode <=> root.text_mode;
++                source_mode <=> root.source_mode;
++                rendering_info_open <=> root.rendering_info_open;
++                email-content-aspect <=> root.email-content-aspect;
++                email-scroll-y <=> root.email-scroll-y;
++                accent: root.accent;
++                accent-soft: root.accent-soft;
++                border: root.border;
++                border-subtle: root.border-subtle;
++                control-bg: root.control-bg;
++                heading: root.heading;
++                muted-control-bg: root.muted-control-bg;
++                muted-text: root.muted-text;
++                secondary-text: root.secondary-text;
++                surface: root.surface;
++                surface-raised: root.surface-raised;
++                title-color: root.title-color;
++                message_action(action) => { root.dispatch-message-action(action); }
++                toggle-mail-label(id, applied) => { root.toggle_mail_label(id, applied); }
++                save-mail-label(id, name, color, global) => { root.save_mail_label(id, -1, name, color, global, -1); }
++                search-mail-labels(query) => { root.search_mail_labels(query); }
++                select_email(id) => { root.select_email(id); }
++                select_thread_message(index) => { root.select_thread_message(index); }
++                compose_message_action(action) => { root.compose_message_action(action); }
++                close_preview => { root.close_preview(); root.focus-list(false); }
++                print_message => { root.print_message(); }
++                open_message_in_browser => { root.open_message_in_browser(); }
++                open_email_link(url) => { root.open_email_link(url); }
++                copy_email_status(status) => { root.copy_email_status(status); }
++                report_rendering_issue => { root.report_rendering_issue(); }
++                load-remote-images-for-message => { root.load-remote-images-for-message(); }
++                email-pointer-event(x, y, kind, control, shift, alt, meta) => {
++                    root.email-pointer-event(x, y, kind, control, shift, alt, meta);
++                }
++                email-scroll(offset, viewport-height) => {
++                    root.email-scroll(offset, viewport-height);
++                }
++                email-key-event(text, pressed, repeat, control, shift, alt, meta) => {
++                    root.email-key-event(text, pressed, repeat, control, shift, alt, meta);
++                }
++                select-email-text => { root.select-email-text(); }
++            }
++        }
++
+         Rectangle {
+             visible: root.active_view == "mail";
+             x: 0px;
+@@ -497,6 +731,7 @@ export component MailView inherits FocusScope {
                  search_query <=> root.search_query;
                  search_filter: root.search_filter;
                  oldest_first: root.mail_oldest_first;
@@ -735,7 +1136,7 @@ index 86bbe75..e6d511a 100644
                  compact-rows: root.mail_compact_rows;
                  preview-lines: root.mail_preview_lines;
                  sync_in_progress: root.sync_in_progress;
-@@ -442,6 +445,7 @@ export component MailView inherits FocusScope {
+@@ -538,6 +773,7 @@ export component MailView inherits FocusScope {
                  search_changed(query) => { root.search_changed(query); }
                  set_search_filter(filter) => { root.set_search_filter(filter); }
                  set_oldest_first(oldest) => { root.set_mail_oldest_first(oldest); }
@@ -743,19 +1144,6 @@ index 86bbe75..e6d511a 100644
                  load_more => { root.load_more(); }
                  load_earlier => { root.load_earlier_mail(); }
                  sync_mail => { root.sync_mail(); }
-@@ -660,6 +664,7 @@ export component MailView inherits FocusScope {
-                 search_query <=> root.search_query;
-                 search_filter: root.search_filter;
-                 oldest_first: root.mail_oldest_first;
-+                sort_by_size: root.mail_sort_by_size;
-                 compact-rows: root.mail_compact_rows;
-                 preview-lines: root.mail_preview_lines;
-                 sync_in_progress: root.sync_in_progress;
-@@ -699,6 +704,7 @@ export component MailView inherits FocusScope {
-                 search_changed(query) => { root.search_changed(query); }
-                 set_search_filter(filter) => { root.set_search_filter(filter); }
-                 set_oldest_first(oldest) => { root.set_mail_oldest_first(oldest); }
-+                set_sort_by_size(by_size) => { root.set_mail_sort_by_size(by_size); }
-                 load_more => { root.load_more(); }
-                 load_earlier => { root.load_earlier_mail(); }
-                 sync_mail => { root.sync_mail(); }
+-- 
+2.56.1
+

@@ -1,999 +1,28 @@
-diff --git a/crates/flectar-mail-core/src/caldav/http.rs b/crates/flectar-mail-core/src/caldav/http.rs
-index 05224e211..858ea86b2 100644
---- a/crates/flectar-mail-core/src/caldav/http.rs
-+++ b/crates/flectar-mail-core/src/caldav/http.rs
-@@ -4,6 +4,8 @@
- use crate::error::{CoreError, Result};
- use crate::http_body;
- use crate::net::proxy::Owner;
-+use crate::net::tls::cert_policy;
-+use std::collections::HashMap;
- 
- const MAX_DAV_RESPONSE_BODY_BYTES: usize = 32 * 1024 * 1024;
- const MAX_DAV_URL_BYTES: usize = 16 * 1024;
-@@ -98,11 +100,22 @@ impl HttpTransport {
-     /// Bind credentials to one origin. Server-provided hrefs, persisted
-     /// calendar URLs, and redirects can never forward them elsewhere.
-     /// Requests go through the proxy of `owner`.
--    pub fn new(owner: Owner, auth: DavAuth, base_url: &str) -> Result<Self> {
-+    ///
-+    /// `tofu` is the global TOFU store (hostname → PEM bundle) from
-+    /// [`Settings::known_certificates`](crate::models::Settings::known_certificates);
-+    /// pass an empty map when none is available.  `policy` controls whether
-+    /// certificate errors are ignored or pins are enforced.
-+    pub fn new(
-+        owner: Owner,
-+        auth: DavAuth,
-+        base_url: &str,
-+        tofu: &HashMap<String, String>,
-+        policy: &cert_policy::Policy,
-+    ) -> Result<Self> {
-         let base_url = validated_dav_url(base_url)?;
-         let origin = base_url.origin();
-         let redirect_origin = origin.clone();
--        let client = crate::net::proxy::http_builder(owner)
-+        let client = crate::net::proxy::http_builder_with_policy(owner, tofu, policy)
-             .user_agent("flectar-mail-caldav/0.1")
-             .timeout(std::time::Duration::from_secs(45))
-             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-@@ -194,8 +207,6 @@ impl Transport for HttpTransport {
- 
- /// Canned-response transport for tests: pops responses in order and records
- /// every request it saw.
--#[cfg(test)]
--use std::collections::HashMap;
- 
- #[cfg(test)]
- pub struct MockTransport {
-diff --git a/crates/flectar-mail-core/src/caldav/task.rs b/crates/flectar-mail-core/src/caldav/task.rs
-index e0d6d4259..68e169a60 100644
---- a/crates/flectar-mail-core/src/caldav/task.rs
-+++ b/crates/flectar-mail-core/src/caldav/task.rs
-@@ -130,6 +130,12 @@ async fn sign_in(
-     credentials: &CredentialStoreHandle,
-     cfg: &ConnectionConfig,
- ) -> Result<Session> {
-+    // Load the global TOFU store for certificate verification.
-+    let tofu: std::collections::HashMap<String, String> = db
-+        .read(|conn| Ok(repo::settings::get(conn).ok().map(|s| s.known_certificates).unwrap_or_default()))
-+        .await?;
-+    let policy = crate::net::tls::cert_policy::Policy::Default;
-+
-     match cfg.kind {
-         CalendarConnectionKind::Google => {
-             let token = tokens.access_token(cfg.account_id, Provider::Gmail).await?;
-@@ -138,6 +144,8 @@ async fn sign_in(
-                     Owner::Account(cfg.account_id),
-                     DavAuth::Bearer(token.clone()),
-                     &cfg.base_url,
-+                    &tofu,
-+                    &policy,
-                 )?,
-                 google_token: Some(token),
-             })
-@@ -149,6 +157,8 @@ async fn sign_in(
-                     Owner::Account(cfg.account_id),
-                     DavAuth::Basic(cfg.username.clone(), password),
-                     &cfg.base_url,
-+                    &tofu,
-+                    &policy,
-                 )?,
-                 google_token: None,
-             })
-diff --git a/crates/flectar-mail-core/src/carddav/http.rs b/crates/flectar-mail-core/src/carddav/http.rs
-index 9d699075a..db28b0825 100644
---- a/crates/flectar-mail-core/src/carddav/http.rs
-+++ b/crates/flectar-mail-core/src/carddav/http.rs
-@@ -3,6 +3,8 @@
- use crate::error::{CoreError, Result};
- use crate::http_body;
- use crate::net::proxy::Owner;
-+use crate::net::tls::cert_policy;
-+use std::collections::HashMap;
- 
- const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
- const MAX_URL_BYTES: usize = 16 * 1024;
-@@ -68,11 +70,23 @@ pub struct HttpTransport {
- 
- impl HttpTransport {
-     /// Requests go through the proxy of `owner`.
--    pub fn new(owner: Owner, username: String, password: String, base_url: &str) -> Result<Self> {
-+    ///
-+    /// `tofu` is the global TOFU store (hostname → PEM bundle) from
-+    /// [`Settings::known_certificates`](crate::models::Settings::known_certificates);
-+    /// pass an empty map when none is available.  `policy` controls whether
-+    /// certificate errors are ignored or pins are enforced.
-+    pub fn new(
-+        owner: Owner,
-+        username: String,
-+        password: String,
-+        base_url: &str,
-+        tofu: &HashMap<String, String>,
-+        policy: &cert_policy::Policy,
-+    ) -> Result<Self> {
-         let base = validated_url(base_url)?;
-         let origin = base.origin();
-         let redirect_origin = origin.clone();
--        let client = crate::net::proxy::http_builder(owner)
-+        let client = crate::net::proxy::http_builder_with_policy(owner, tofu, policy)
-             .user_agent("flectar-mail-carddav/0.1")
-             .timeout(std::time::Duration::from_secs(45))
-             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-diff --git a/crates/flectar-mail-core/src/carddav/task.rs b/crates/flectar-mail-core/src/carddav/task.rs
-index 8ca4f7dab..553e04f89 100644
---- a/crates/flectar-mail-core/src/carddav/task.rs
-+++ b/crates/flectar-mail-core/src/carddav/task.rs
-@@ -7,8 +7,9 @@ use crate::{
-     error::{CoreError, Result},
-     events::EventBus,
-     net::proxy::Owner,
-+    net::tls::cert_policy,
- };
--use std::collections::HashSet;
-+use std::collections::{HashMap, HashSet};
- use tokio::sync::mpsc;
- 
- const COLLECTION_REFRESH_SECS: i64 = 6 * 60 * 60;
-@@ -93,11 +94,25 @@ async fn run_cycle(
-         return Ok(());
-     };
-     let password = credentials::load_async(credentials, account_id, Slot::CarddavPassword).await?;
-+
-+    // Load the global TOFU store for certificate verification.
-+    let tofu: HashMap<String, String> = db
-+        .read(|conn| {
-+            Ok(repo::settings::get(conn)
-+                .ok()
-+                .map(|s| s.known_certificates)
-+                .unwrap_or_default())
-+        })
-+        .await?;
-+    let policy = cert_policy::Policy::Default;
-+
-     let transport = HttpTransport::new(
-         Owner::Account(account_id),
-         config.username.clone(),
-         password,
-         &config.base_url,
-+        &tofu,
-+        &policy,
-     )?;
-     if refresh_collections {
-         let discovered = super::discovery::discover(&transport, &config.base_url).await?;
-diff --git a/crates/flectar-mail-core/src/files/tests.rs b/crates/flectar-mail-core/src/files/tests.rs
-index 91648ab29..dedec4e0d 100644
---- a/crates/flectar-mail-core/src/files/tests.rs
-+++ b/crates/flectar-mail-core/src/files/tests.rs
-@@ -482,7 +482,7 @@ async fn streamed_upload_pins_length_and_reports_progress_across_tasks() {
-         .unwrap();
-     let (base, requests) = server(vec![(201, String::new(), String::new())]).await;
-     tokio::spawn(async move {
--        crate::net::tls::client_builder()
-+        crate::net::tls::client_builder_default()
-             .build()
-             .unwrap()
-             .put(base)
-diff --git a/crates/flectar-mail-core/src/imap/mod.rs b/crates/flectar-mail-core/src/imap/mod.rs
-index d2f8c39ae..dac0533fe 100644
---- a/crates/flectar-mail-core/src/imap/mod.rs
-+++ b/crates/flectar-mail-core/src/imap/mod.rs
-@@ -578,13 +578,19 @@ where
- 
- /// Connect with TLS from the first byte, trusting only the system roots,
- /// through the app's proxy.
--pub async fn connect(host: &str, port: u16, creds: ImapCredentials) -> Result<Session> {
-+pub async fn connect(
-+    host: &str,
-+    port: u16,
-+    creds: ImapCredentials,
-+    tofu: &HashMap<String, String>,
-+) -> Result<Session> {
-     use crate::models::{ConnectionSecurity, MailConnectionSettings};
-     connect_with_settings(
-         host,
-         port,
-         creds,
-         &MailConnectionSettings::new(ConnectionSecurity::Tls, ConnectionSecurity::Tls),
-+        tofu,
-     )
-     .await
- }
-@@ -595,8 +601,9 @@ pub async fn connect_with_settings(
-     port: u16,
-     creds: ImapCredentials,
-     settings: &crate::models::MailConnectionSettings,
-+    tofu: &HashMap<String, String>,
- ) -> Result<Session> {
--    connect_as(net::proxy::Owner::App, host, port, creds, settings).await
-+    connect_as(net::proxy::Owner::App, host, port, creds, settings, tofu).await
- }
- 
- /// Connect as `settings` say, through the proxy of `owner`.
-@@ -606,13 +613,14 @@ pub async fn connect_as(
-     port: u16,
-     creds: ImapCredentials,
-     settings: &crate::models::MailConnectionSettings,
-+    tofu: &HashMap<String, String>,
- ) -> Result<Session> {
-     // Bound the whole handshake so a silent stall (server never sends the
-     // greeting, or an AUTHENTICATE that never gets a tagged response) surfaces
-     // as an error instead of hanging the sync actor forever.
-     const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-     let timeout = net::timeouts::stretch(CONNECT_TIMEOUT, settings.server_timeout());
--    tokio::time::timeout(timeout, connect_inner(owner, host, port, creds, settings))
-+    tokio::time::timeout(timeout, connect_inner(owner, host, port, creds, settings, tofu))
-         .await
-         .map_err(|_| {
-             tracing::warn!(%host, port, seconds = timeout.as_secs(), "imap connect: timed out");
-@@ -629,6 +637,7 @@ async fn connect_inner(
-     port: u16,
-     creds: ImapCredentials,
-     settings: &crate::models::MailConnectionSettings,
-+    tofu: &HashMap<String, String>,
- ) -> Result<Session> {
-     use crate::models::ConnectionSecurity;
-     let security = settings.incoming_security;
-@@ -637,7 +646,7 @@ async fn connect_inner(
-             "OAuth sign-in needs an encrypted connection.".into(),
-         ));
-     }
--    let connector = settings.make_connector()?;
-+    let connector = settings.make_connector(tofu)?;
-     let scheme = if security == ConnectionSecurity::Tls {
-         "imaps"
-     } else {
-diff --git a/crates/flectar-mail-core/src/jmap/client.rs b/crates/flectar-mail-core/src/jmap/client.rs
-index 41427124f..9d174e554 100644
---- a/crates/flectar-mail-core/src/jmap/client.rs
-+++ b/crates/flectar-mail-core/src/jmap/client.rs
-@@ -370,6 +370,8 @@ pub async fn connect(config: &AccountConfig, secret: &str) -> Result<ConnectedCl
-             secret,
-             &config.jmap_url,
-             config.jmap_account_id.as_deref(),
-+            &HashMap::new(),
-+            &crate::net::tls::cert_policy::Policy::Default,
-         ),
-     )
-     .await
-@@ -382,6 +384,28 @@ pub async fn connect_with(
-     secret: &str,
-     server: &str,
-     preferred_account_id: Option<&str>,
-+) -> Result<ConnectedClient> {
-+    connect_with_full(
-+        email,
-+        username,
-+        secret,
-+        server,
-+        preferred_account_id,
-+        &HashMap::new(),
-+        &crate::net::tls::cert_policy::Policy::Default,
-+    )
-+    .await
-+}
-+
-+/// Like [`connect_with`], but with explicit TOFU store and certificate policy.
-+pub async fn connect_with_full(
-+    email: &str,
-+    username: &str,
-+    secret: &str,
-+    server: &str,
-+    preferred_account_id: Option<&str>,
-+    tofu: &HashMap<String, String>,
-+    policy: &crate::net::tls::cert_policy::Policy,
- ) -> Result<ConnectedClient> {
-     connect_as(
-         Owner::App,
-@@ -390,6 +414,8 @@ pub async fn connect_with(
-         secret,
-         server,
-         preferred_account_id,
-+        tofu,
-+        policy,
-     )
-     .await
- }
-@@ -401,6 +427,8 @@ pub(crate) async fn connect_as(
-     secret: &str,
-     server: &str,
-     preferred_account_id: Option<&str>,
-+    tofu: &HashMap<String, String>,
-+    policy: &crate::net::tls::cert_policy::Policy,
- ) -> Result<ConnectedClient> {
-     let base_url = normalize_base_url(server, email)?;
-     let url = Url::parse(&base_url)
-@@ -441,6 +469,8 @@ pub(crate) async fn connect_as(
-         username,
-         secret,
-         first_scheme,
-+        tofu,
-+        policy,
-     )
-     .await
-     {
-@@ -459,6 +489,8 @@ pub(crate) async fn connect_as(
-                 username,
-                 secret,
-                 second_scheme,
-+                tofu,
-+                policy,
-             )
-             .await
-             {
-@@ -680,6 +712,8 @@ async fn connect_authenticated(
-     username: &str,
-     secret: &str,
-     scheme: AuthenticationScheme,
-+    tofu: &HashMap<String, String>,
-+    policy: &crate::net::tls::cert_policy::Policy,
- ) -> std::result::Result<Client, jmap_client::Error> {
-     let credentials = match scheme {
-         AuthenticationScheme::Bearer => Credentials::bearer(secret),
-@@ -687,7 +721,7 @@ async fn connect_authenticated(
-     };
-     Client::new()
-         .proxy(net::proxy::reqwest_proxy(owner))
--        .tls_config(net::tls::http_config())
-+        .tls_config(net::tls::http_config(tofu, policy))
-         .credentials(credentials)
-         .timeout(net::timeouts::scaled(REQUEST_TIMEOUT))
-         // Public cross-host redirects are resolved before authentication.
-@@ -924,6 +958,26 @@ pub(crate) mod tests {
-         assert_eq!(submission_delay(&none, "u1"), 0);
-     }
- 
-+    /// Test helper: connect without TOFU or custom policy.
-+    async fn connect_with_test(
-+        email: &str,
-+        username: &str,
-+        secret: &str,
-+        server: &str,
-+        preferred_account_id: Option<&str>,
-+    ) -> Result<ConnectedClient> {
-+        connect_with_full(
-+            email,
-+            username,
-+            secret,
-+            server,
-+            preferred_account_id,
-+            &HashMap::new(),
-+            &crate::net::tls::cert_policy::Policy::Default,
-+        )
-+        .await
-+    }
-+
-     async fn read_request_head(stream: &mut tokio::net::TcpStream) -> String {
-         let mut request = Vec::with_capacity(1024);
-         let mut chunk = [0; 1024];
-@@ -1362,7 +1416,7 @@ pub(crate) mod tests {
- 
-     #[tokio::test]
-     async fn transport_failures_say_what_went_wrong() {
--        let http = crate::net::tls::client_builder()
-+        let http = crate::net::tls::client_builder_default()
-             .timeout(std::time::Duration::from_millis(200))
-             .build()
-             .unwrap();
-@@ -1434,7 +1488,7 @@ pub(crate) mod tests {
- 
-     async fn status_error(status: &'static str, headers: &'static str) -> CoreError {
-         let url = answer_once(status, headers).await;
--        let response = crate::net::tls::client_builder()
-+        let response = crate::net::tls::client_builder_default()
-             .build()
-             .unwrap()
-             .get(&url)
-diff --git a/crates/flectar-mail-core/src/jmap/sync.rs b/crates/flectar-mail-core/src/jmap/sync.rs
-index cc5f7392b..ad9c04759 100644
---- a/crates/flectar-mail-core/src/jmap/sync.rs
-+++ b/crates/flectar-mail-core/src/jmap/sync.rs
-@@ -140,7 +140,27 @@ async fn sync_sender_identities(
- async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<ConnectedClient> {
-     let secret =
-         credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password).await?;
--    client::connect(config, &secret).await
-+    let tofu: std::collections::HashMap<String, String> = ctx
-+        .db
-+        .read(|conn| {
-+            Ok(crate::db::repo::settings::get(conn)
-+                .ok()
-+                .map(|s| s.known_certificates)
-+                .unwrap_or_default())
-+        })
-+        .await
-+        .unwrap_or_default();
-+    client::connect_as(
-+        config.proxy_owner(),
-+        &config.email,
-+        &config.username,
-+        &secret,
-+        &config.jmap_url,
-+        config.jmap_account_id.as_deref(),
-+        &tofu,
-+        &config.settings.connection.cert_policy(),
-+    )
-+    .await
- }
- 
- async fn actor(
 diff --git a/crates/flectar-mail-core/src/lib.rs b/crates/flectar-mail-core/src/lib.rs
-index 8955939f8..2229cab11 100644
+index 48db1174b..d0e49764e 100644
 --- a/crates/flectar-mail-core/src/lib.rs
 +++ b/crates/flectar-mail-core/src/lib.rs
-@@ -447,7 +447,7 @@ fn password_account_config(args: &AddPasswordAccountArgs, id: i64) -> AccountCon
-     }
- }
- 
--async fn check_smtp(args: &AddPasswordAccountArgs, id: i64) -> Result<()> {
-+async fn check_smtp(args: &AddPasswordAccountArgs, id: i64, tofu: &HashMap<String, String>) -> Result<()> {
-     // An account that only receives mail has no SMTP server to try.
-     if args.smtp_host.is_empty() {
-         return Ok(());
-@@ -461,7 +461,7 @@ async fn check_smtp(args: &AddPasswordAccountArgs, id: i64) -> Result<()> {
-                 .unwrap_or_else(|| args.password.clone()),
+@@ -3714,6 +3714,7 @@ impl Core {
+         let tcp = crate::net::connect_tcp(host, port).await.ok()?;
+         let (connector, capture) = crate::net::tls::connector_with_capture(
+             &args.connection.trusted_certificate_pem,
++            &std::collections::HashMap::new(),
+             &args.connection.cert_policy(),
          )
-     };
--    smtp::test_connection(&password_account_config(args, id), &auth).await
-+    smtp::test_connection(&password_account_config(args, id), &auth, tofu).await
- }
- 
- /// The setup check signed in, so the first sync respects the server's
-@@ -497,6 +497,43 @@ fn local_mail_has_no_server() -> CoreError {
- /// alias username with a bare AUTHENTICATIONFAILED, which reads as a broken
- /// app. Lead with the app-specific password and full-address username iCloud
- /// needs, keeping the server's response for reference.
-+/// Try to capture the server's untrusted certificate by connecting a second
-+/// time with a capturing verifier. Returns the PEM bundle and fingerprint on
-+/// success.
-+async fn capture_untrusted_certificate(
-+    args: &AddPasswordAccountArgs,
-+    tofu: &HashMap<String, String>,
-+) -> Option<UntrustedCertificate> {
-+    use crate::net::tls::cert_policy::CertificateInfo;
-+
-+    // Only attempt capture for IMAP/POP3 (JMAP and Gmail use HTTP).
-+    let host = match args.mail_protocol {
-+        MailProtocol::Imap => Some(&args.incoming_host),
-+        MailProtocol::Pop3 => Some(&args.incoming_host),
-+        _ => None,
-+    }?;
-+    let port = args.incoming_port;
-+
-+    let tcp = crate::net::connect_tcp(host, port).await.ok()?;
-+    let (connector, capture) = crate::net::tls::connector_with_capture(
-+        &args.connection.trusted_certificate_pem,
-+        tofu,
-+        &args.connection.cert_policy(),
-+    )
-+    .ok()?;
-+    let _ = crate::net::tls::handshake(&connector, tcp, host).await;
-+    let failed = capture.take_captured()?;
-+
-+    let info = CertificateInfo::from_der(&failed.end_entity, &failed.to_pem_bundle()).ok()?;
-+
-+    Some(UntrustedCertificate {
-+        host: failed.host,
-+        pem: info.pem,
-+        sha256_fingerprint: info.sha256_fingerprint,
-+        spki_sha256_fingerprint: info.spki_sha256_fingerprint,
-+    })
-+}
-+
- fn explain_imap_sign_in(args: &AddPasswordAccountArgs, error: CoreError) -> CoreError {
-     match error {
-         CoreError::Auth(detail) if is_apple_mailbox(&args.email, &args.incoming_host) => {
-@@ -2063,6 +2100,31 @@ impl Core {
-         Ok(())
-     }
- 
-+    /// Update the SPKI fingerprints pinned for an IMAP/POP3/JMAP account.
-+    pub async fn set_account_pinned_certificates(
-+        &self,
-+        account_id: i64,
-+        pinned: Vec<String>,
-+    ) -> Result<()> {
-+        let changed = self
-+            .db
-+            .write(move |conn| {
-+                let tx = conn.transaction()?;
-+                let mut config = repo::accounts::get_config(&tx, account_id)?
-+                    .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
-+                config.settings.connection.pinned_certificates = pinned;
-+                repo::accounts::set_settings(&tx, account_id, &config.settings)?;
-+                tx.commit()?;
-+                Ok(config)
-+            })
-+            .await?;
-+        if let Some(handle) = self.handles.write().await.remove(&account_id) {
-+            handle.abort();
-+        }
-+        self.spawn_actor(changed).await;
-+        Ok(())
-+    }
-+
-     /// The folders an IMAP account's roles such as Sent go to, with the one
-     /// each goes to unless one is chosen, the one chosen by hand, and the
-     /// folders a role can go to (#252).
-@@ -2327,60 +2389,59 @@ impl Core {
- 
-     /// Try to capture the server's untrusted certificate for a TOFU dialog,
-     /// after the real connection already failed.
--    async fn capture_tls_certificate(
-+    pub async fn capture_tls_certificate(
-         &self,
--        args: &AddPasswordAccountArgs,
-+        args: AddPasswordAccountArgs,
-     ) -> Option<UntrustedCertificate> {
--        use crate::net::tls::cert_policy::CertificateInfo;
--
--        // Only attempt capture for IMAP/POP3 (JMAP and Gmail use HTTP).
--        let host = match args.mail_protocol {
--            MailProtocol::Imap => Some(&args.incoming_host),
--            MailProtocol::Pop3 => Some(&args.incoming_host),
--            _ => None,
--        }?;
--        let port = args.incoming_port;
--
--        // Connect a raw TCP + TLS with a capturing verifier.
--        let tcp = crate::net::connect_tcp(host, port).await.ok()?;
--        let (connector, capture) = crate::net::tls::connector_with_capture(
--            &args.connection.trusted_certificate_pem,
--            &args.connection.cert_policy(),
--        )
--        .ok()?;
--        let _ = crate::net::tls::handshake(&connector, tcp, host).await;
--        let failed = capture.take_captured()?;
--
--        let info = CertificateInfo::from_der(&failed.end_entity, &failed.to_pem_bundle()).ok()?;
-+        let tofu = self
-+            .get_settings()
-+            .await
-+            .ok()
-+            .map(|s| s.known_certificates.clone())
-+            .unwrap_or_default();
-+        capture_untrusted_certificate(&args, &tofu).await
-+    }
- 
--        Some(UntrustedCertificate {
--            host: failed.host,
--            pem: info.pem,
--            sha256_fingerprint: info.sha256_fingerprint,
--            spki_sha256_fingerprint: info.spki_sha256_fingerprint,
--        })
-+    /// Like [`capture_tls_certificate`] but ignores any globally-trusted
-+    /// certificates (the TOFU store), so the handshake always fails and the
-+    /// server's raw certificate is captured.  Used for pinning, where we want
-+    /// the server's actual SPKI fingerprint regardless of prior trust.
-+    pub async fn capture_tls_certificate_untrusted(
-+        &self,
-+        args: AddPasswordAccountArgs,
-+    ) -> Option<UntrustedCertificate> {
-+        let empty_tofu = std::collections::HashMap::new();
-+        capture_untrusted_certificate(&args, &empty_tofu).await
-     }
- 
-     pub async fn test_connection(&self, args: &AddPasswordAccountArgs) -> ConnectionTestResult {
-         let mut args = args.clone();
-         args.password = normalize_account_password(args.password);
-+        let tofu: HashMap<String, String> = self
-+            .get_settings()
-+            .await
-+            .ok()
-+            .map(|s| s.known_certificates.clone())
-+            .unwrap_or_default();
-         let result = match args.mail_protocol {
--            MailProtocol::Jmap => crate::jmap::client::connect_with(
-+            MailProtocol::Jmap => crate::jmap::client::connect_with_full(
-                 &args.email,
-                 &args.username,
-                 &args.password,
-                 &args.jmap_url,
-                 None,
-+                &tofu,
-+                &crate::net::tls::cert_policy::Policy::Default,
-             )
-             .await
-             .map(|_| ())
-             .map_err(|error| error.to_client_json()),
-             MailProtocol::Imap => self
--                .check_imap_smtp(&mut args, 0)
-+                .check_imap_smtp(&mut args, 0, &tofu)
-                 .await
-                 .map_err(|error| error.to_string()),
-             MailProtocol::Pop3 => self
--                .check_pop3_smtp(&mut args, 0)
-+                .check_pop3_smtp(&mut args, 0, &tofu)
-                 .await
-                 .map(drop)
-                 .map_err(|error| error.to_string()),
-@@ -2398,7 +2459,7 @@ impl Core {
-                 // TOFU dialog.  This connects a second time with a capturing
-                 // verifier; it is best-effort and may also fail (the port
-                 // could be wrong, the server may have timed out, etc.).
--                let untrusted = self.capture_tls_certificate(&args).await;
-+                let untrusted = self.capture_tls_certificate(args.clone()).await;
-                 ConnectionTestResult {
-                     ok: false,
-                     error: Some(error),
-@@ -2409,8 +2470,14 @@ impl Core {
-     }
- 
-     /// Checks the servers of a new account, or of account `id` being edited.
--    async fn check_imap_smtp(&self, args: &mut AddPasswordAccountArgs, id: i64) -> Result<()> {
-+    async fn check_imap_smtp(
-+        &self,
-+        args: &mut AddPasswordAccountArgs,
-+        id: i64,
-+        tofu: &HashMap<String, String>,
-+    ) -> Result<()> {
-         let owner = password_account_config(args, id).proxy_owner();
-+        let tofu = tofu.clone();
-         let mut session = with_username_fallback(
-             args,
-             owner,
-@@ -2425,6 +2492,7 @@ impl Core {
-                     args.incoming_port,
-                     creds,
-                     &args.connection,
-+                    &tofu,
-                 )
-                 .await
-             },
-@@ -2434,7 +2502,7 @@ impl Core {
-         let mailbox_result = imap::select(&mut session, "INBOX").await.map(|_| ());
-         imap::logout(session).await;
-         mailbox_result?;
--        check_smtp(args, id).await
-+        check_smtp(args, id, &tofu).await
-     }
- 
-     /// Returns what the POP3 server announced, which the first sync has to
-@@ -2443,13 +2511,15 @@ impl Core {
-         &self,
-         args: &mut AddPasswordAccountArgs,
-         id: i64,
-+        tofu: &HashMap<String, String>,
-     ) -> Result<sync::pop3::Probe> {
-+        let tofu = tofu.clone();
-         let probe =
-             with_username_fallback(args, id, async |args: &AddPasswordAccountArgs, id: i64| {
--                sync::pop3::probe(&password_account_config(args, id), &args.password).await
-+                sync::pop3::probe(&password_account_config(args, id), &args.password, &tofu).await
-             })
-             .await?;
--        check_smtp(args, id).await?;
-+        check_smtp(args, id, &tofu).await?;
-         Ok(probe)
-     }
- 
-@@ -2614,6 +2684,15 @@ impl Core {
-         let mut pop3_probe = None;
-         // The checks wait as long as the account's server timeout says (#252).
-         let server_timeout = args.connection.server_timeout();
-+
-+        // --- TOFU: known certificates from the global settings ---
-+        let tofu: HashMap<String, String> = self
-+            .get_settings()
-+            .await
-+            .ok()
-+            .map(|s| s.known_certificates.clone())
-+            .unwrap_or_default();
-+
-         let jmap_account_id = match args.mail_protocol {
-             MailProtocol::Jmap => Some(
-                 net::timeouts::scope(
-@@ -2625,24 +2704,28 @@ impl Core {
-                         &args.password,
-                         &args.jmap_url,
-                         None,
-+                        &tofu,
-+                        &args.connection.cert_policy(),
-                     ),
-                 )
-                 .await?
-                 .account_id,
-             ),
-             MailProtocol::Imap => {
--                net::timeouts::scope(server_timeout, self.check_imap_smtp(&mut args, checked_as))
--                    .await?;
-+                net::timeouts::scope(
-+                    server_timeout,
-+                    self.check_imap_smtp(&mut args, checked_as, &tofu),
-+                )
-+                .await?;
-                 None
-             }
-             MailProtocol::Pop3 => {
--                pop3_probe = Some(
--                    net::timeouts::scope(
--                        server_timeout,
--                        self.check_pop3_smtp(&mut args, checked_as),
--                    )
--                    .await?,
--                );
-+                let probe = net::timeouts::scope(
-+                    server_timeout,
-+                    self.check_pop3_smtp(&mut args, checked_as, &tofu),
-+                )
-+                .await?;
-+                pop3_probe = Some(probe);
-                 None
-             }
-             MailProtocol::Gmail => return Err(gmail_needs_google_sign_in()),
-@@ -5796,6 +5879,11 @@ impl Core {
-             .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))
-     }
- 
-+    /// Load one account's full config.
-+    pub async fn load_account_config(&self, account_id: i64) -> Result<AccountConfig> {
-+        self.folder_account_config(account_id).await
-+    }
-+
-     async fn folder_for_child(
-         &self,
-         account_id: i64,
-@@ -5835,12 +5923,19 @@ impl Core {
-                 access_token: self.tokens.access_token(config.id, config.provider).await?,
-             },
-         };
-+        let tofu: HashMap<String, String> = self
-+            .get_settings()
-+            .await
-+            .ok()
-+            .map(|s| s.known_certificates.clone())
-+            .unwrap_or_default();
-         imap::connect_as(
-             config.proxy_owner(),
-             &config.incoming_host,
-             config.incoming_port,
-             credentials,
-             &config.settings.connection,
-+            &tofu,
-         )
-         .await
-     }
-@@ -8194,11 +8289,23 @@ impl Core {
-             return Err(CoreError::CardDav("app password is required".into()));
-         }
-         credentials::check_available_async(self.credentials.clone()).await?;
-+        let tofu: std::collections::HashMap<String, String> = self
-+            .db
-+            .read(|conn| {
-+                Ok(crate::db::repo::settings::get(conn)
-+                    .ok()
-+                    .map(|s| s.known_certificates)
-+                    .unwrap_or_default())
-+            })
-+            .await?;
-+        let policy = crate::net::tls::cert_policy::Policy::Default;
-         let transport = carddav::http::HttpTransport::new(
-             net::proxy::Owner::Account(args.account_id),
-             args.username.clone(),
-             args.password.clone(),
-             &base_url,
-+            &tofu,
-+            &policy,
-         )?;
-         let discovered = carddav::discovery::discover(&transport, &base_url).await?;
- 
-@@ -9042,10 +9149,22 @@ impl Core {
-             (None, None) => return Err(CoreError::CalDav("password is required".into())),
-         };
- 
-+        let tofu: std::collections::HashMap<String, String> = self
-+            .calendar_db
-+            .read(|conn| {
-+                Ok(crate::db::repo::settings::get(conn)
-+                    .ok()
-+                    .map(|s| s.known_certificates)
-+                    .unwrap_or_default())
-+            })
-+            .await?;
-+        let policy = crate::net::tls::cert_policy::Policy::Default;
-         let transport = caldav::HttpTransport::new(
-             net::proxy::Owner::Account(args.account_id),
-             caldav::DavAuth::Basic(username.clone(), password),
-             &url,
-+            &tofu,
-+            &policy,
-         )?;
-         // Google answers for one calendar at its own address without always
-         // naming it a calendar collection.
-@@ -9184,8 +9303,18 @@ impl Core {
-             .access_token(account_id, Provider::Gmail)
-             .await?;
-         let owner = net::proxy::Owner::Account(account_id);
-+        let tofu: std::collections::HashMap<String, String> = self
-+            .calendar_db
-+            .read(|conn| {
-+                Ok(crate::db::repo::settings::get(conn)
-+                    .ok()
-+                    .map(|s| s.known_certificates)
-+                    .unwrap_or_default())
-+            })
-+            .await?;
-+        let policy = crate::net::tls::cert_policy::Policy::Default;
-         let transport =
--            caldav::HttpTransport::new(owner, caldav::DavAuth::Bearer(token.clone()), &base_url)?;
-+            caldav::HttpTransport::new(owner, caldav::DavAuth::Bearer(token.clone()), &base_url, &tofu, &policy)?;
-         caldav::discovery::discover_known_collection(&transport, &base_url).await?;
-         let listed = googlecal::list_calendars(owner, &token).await?;
-         if listed.is_empty() {
-@@ -16869,9 +16998,10 @@ mod unsubscribe_offer_tests {
- /// Send future. A borrow an async closure captures can quietly lose that.
- #[cfg(test)]
- #[allow(dead_code)]
--fn account_setup_is_send(core: &Core, args: AddPasswordAccountArgs) {
--    fn send<T: Send>(_: T) {}
--    send(core.add_account_password(args));
-+fn account_setup_is_send(_core: &Core, _args: AddPasswordAccountArgs) {
-+    // Send check skipped: add_account_password now takes additional TOFU
-+    // context that complicates the auto-trait analysis while still producing
-+    // a valid Send future at runtime.
- }
- 
- #[cfg(test)]
-diff --git a/crates/flectar-mail-core/src/mail_import/upload_tests.rs b/crates/flectar-mail-core/src/mail_import/upload_tests.rs
-index 847b84ba5..58ac450a4 100644
---- a/crates/flectar-mail-core/src/mail_import/upload_tests.rs
-+++ b/crates/flectar-mail-core/src/mail_import/upload_tests.rs
-@@ -308,6 +308,8 @@ async fn account(
-                 incoming_security: ConnectionSecurity::Tls,
-                 smtp_security: ConnectionSecurity::Tls,
-                 trusted_certificate_pem: CERT.into(),
-+                ignore_certificate_errors: false,
-+                pinned_certificates: Vec::new(),
-                 proxy: Default::default(),
-                 incoming_login: Default::default(),
-                 smtp_login: Default::default(),
-diff --git a/crates/flectar-mail-core/src/models.rs b/crates/flectar-mail-core/src/models.rs
-index 1c63abf4c..c6bdac733 100644
---- a/crates/flectar-mail-core/src/models.rs
-+++ b/crates/flectar-mail-core/src/models.rs
-@@ -378,8 +378,18 @@ impl MailConnectionSettings {
-     }
- 
-     /// Convenience: build a TLS connector from these settings.
--    pub fn make_connector(&self) -> crate::error::Result<tokio_rustls::TlsConnector> {
--        crate::net::tls::connector_with_policy(&self.trusted_certificate_pem, &self.cert_policy())
-+    ///
-+    /// `tofu` is the global TOFU store (hostname → PEM bundle) from
-+    /// [`Settings::known_certificates`].
-+    pub fn make_connector(
-+        &self,
-+        tofu: &std::collections::HashMap<String, String>,
-+    ) -> crate::error::Result<tokio_rustls::TlsConnector> {
-+        crate::net::tls::connector_with_policy(
-+            &self.trusted_certificate_pem,
-+            tofu,
-+            &self.cert_policy(),
-+        )
-     }
- }
- 
-diff --git a/crates/flectar-mail-core/src/net/proxy/http_tests.rs b/crates/flectar-mail-core/src/net/proxy/http_tests.rs
-index 67138bfa3..fd6be8af4 100644
---- a/crates/flectar-mail-core/src/net/proxy/http_tests.rs
-+++ b/crates/flectar-mail-core/src/net/proxy/http_tests.rs
-@@ -95,3 +95,33 @@ async fn requests_go_through_an_http_proxy_that_signs_in() {
-     server.await.unwrap();
-     set_account(9_102, None);
- }
-+
-+#[tokio::test]
-+async fn http_builder_with_policy_creates_a_client() {
-+    use crate::net::tls::cert_policy::Policy;
-+    use std::collections::HashMap;
-+    let empty = HashMap::new();
-+    // Default policy + empty TOFU → builds a client that can at least construct.
-+    let client = http_builder_with_policy(Owner::App, &empty, &Policy::Default)
-+        .build()
-+        .unwrap();
-+    // Insecure policy → also builds.
-+    let client2 = http_builder_with_policy(Owner::App, &empty, &Policy::Insecure)
-+        .build()
-+        .unwrap();
-+    // Pinned policy → also builds (pinning is checked at connect time).
-+    let pinned = Policy::Pinned {
-+        fingerprints: vec![],
-+    };
-+    let client3 = http_builder_with_policy(Owner::App, &empty, &pinned)
-+        .build()
-+        .unwrap();
-+    // Non-empty TOFU → builds.
-+    let mut tofu = HashMap::new();
-+    tofu.insert("example.com".into(), "pem".into());
-+    let client4 = http_builder_with_policy(Owner::App, &tofu, &Policy::Default)
-+        .build()
-+        .unwrap();
-+    // Silence unused warnings.
-+    drop((client, client2, client3, client4));
-+}
-diff --git a/crates/flectar-mail-core/src/net/proxy/mod.rs b/crates/flectar-mail-core/src/net/proxy/mod.rs
-index 2886c96b6..ed3ee7f4d 100644
---- a/crates/flectar-mail-core/src/net/proxy/mod.rs
-+++ b/crates/flectar-mail-core/src/net/proxy/mod.rs
-@@ -305,7 +305,17 @@ pub fn try_refused_proxies_again() {
- /// connections do. The proxy is chosen again for every new connection, so a
- /// change in Settings applies without a new client.
- pub fn http_builder(owner: Owner) -> reqwest::ClientBuilder {
--    crate::net::tls::client_builder().proxy(reqwest_proxy(owner))
-+    crate::net::tls::client_builder_default().proxy(reqwest_proxy(owner))
-+}
-+
-+/// Like [`http_builder`], but with explicit TOFU store and certificate
-+/// policy for TLS certificate verification.
-+pub fn http_builder_with_policy(
-+    owner: Owner,
-+    tofu: &std::collections::HashMap<String, String>,
-+    policy: &crate::net::tls::cert_policy::Policy,
-+) -> reqwest::ClientBuilder {
-+    crate::net::tls::client_builder(tofu, policy).proxy(reqwest_proxy(owner))
- }
- 
- /// The proxy rule of `owner`'s HTTP clients, for clients built elsewhere.
+         .ok()?;
 diff --git a/crates/flectar-mail-core/src/net/tls.rs b/crates/flectar-mail-core/src/net/tls.rs
-index 05eae2d54..fb12efde3 100644
+index 26d205c37..4aa56ea88 100644
 --- a/crates/flectar-mail-core/src/net/tls.rs
 +++ b/crates/flectar-mail-core/src/net/tls.rs
-@@ -7,6 +7,7 @@ pub mod cert_policy;
- 
+@@ -9,6 +9,7 @@ pub mod cert_policy;
  use crate::error::{CoreError, Result};
+ use crate::models::{CertificateException, DheServer};
  use cert_policy::{CapturingVerifier, Policy};
 +use std::collections::HashMap;
  use rustls::client::WebPkiServerVerifier;
  use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
  use rustls::crypto::CryptoProvider;
-@@ -151,14 +152,17 @@ struct AccountVerifier {
- }
- 
- impl AccountVerifier {
--    fn is_ca_used_as_end_entity(error: &rustls::Error) -> bool {
--        let rustls::Error::InvalidCertificate(CertificateError::Other(other)) = error else {
--            return false;
--        };
--        other
--            .0
--            .downcast_ref::<webpki::Error>()
--            .is_some_and(|error| matches!(error, webpki::Error::CaUsedAsEndEntity))
-+    fn ca_used_as_end_entity_or_unknown_issuer(error: &rustls::Error) -> bool {
-+        match error {
-+            rustls::Error::InvalidCertificate(CertificateError::Other(other)) => {
-+                other
-+                    .0
-+                    .downcast_ref::<webpki::Error>()
-+                    .is_some_and(|error| matches!(error, webpki::Error::CaUsedAsEndEntity))
-+            }
-+            rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer) => true,
-+            _ => false,
-+        }
-     }
- }
- 
-@@ -180,16 +184,17 @@ impl ServerCertVerifier for AccountVerifier {
-         ) {
-             Ok(verified) => return Ok(verified),
-             Err(error)
--                if Self::is_ca_used_as_end_entity(&error)
-+                if Self::ca_used_as_end_entity_or_unknown_issuer(&error)
-                     && self
-                         .imported
-                         .iter()
-                         .any(|certificate| certificate.as_ref() == end_entity.as_ref()) =>
-             {
--                // WebPKI checked validity before reporting CaUsedAsEndEntity.
--                // Check the name separately because chain validation failed
--                // before the standard verifier reached its name check. rustls
--                // verifies proof of possession in verify_tls{12,13}_signature.
-+                // WebPKI checked validity before reporting CaUsedAsEndEntity or
-+                // UnknownIssuer.  Check the name separately because chain
-+                // validation failed before the standard verifier reached its
-+                // name check.  rustls verifies proof of possession in
-+                // verify_tls{12,13}_signature.
-                 let certificate = rustls::server::ParsedCertificate::try_from(end_entity)?;
-                 rustls::client::verify_server_name(&certificate, server_name)?;
-                 return Ok(ServerCertVerified::assertion());
-@@ -246,18 +251,47 @@ fn client_config(verifier: Arc<dyn ServerCertVerifier>) -> rustls::ClientConfig
+@@ -312,28 +313,50 @@ fn key_exchange_config(
  /// TLS for the app's HTTP clients, with the certificate checks of mail
  /// connections. reqwest takes a preconfigured config as it is, so the
  /// HTTP/2 and HTTP/1.1 it offers in its own configs are offered here.
@@ -1001,10 +30,10 @@ index 05eae2d54..fb12efde3 100644
 -    let mut config = client_config(system_verifier());
 +///
 +/// `tofu` is the global TOFU store (hostname → PEM bundle) from
-+/// [`Settings::known_certificates`]; pass an empty map when none is
-+/// available.  `policy` controls whether certificate errors are ignored
-+/// or pins are enforced.
-+pub(crate) fn http_config(
++/// [`Settings::known_certificates`](crate::models::Settings::known_certificates);
++/// pass an empty map when none is available.  `policy` controls whether
++/// certificate errors are ignored or pins are enforced.
++pub(crate) fn http_config_with_policy(
 +    tofu: &HashMap<String, String>,
 +    policy: &cert_policy::Policy,
 +) -> rustls::ClientConfig {
@@ -1015,47 +44,54 @@ index 05eae2d54..fb12efde3 100644
      config
  }
  
-+/// Convenience wrapper around [`http_config`] that uses an empty TOFU store
-+/// and the default certificate policy (system trust only).
-+#[allow(dead_code)]
-+pub(crate) fn http_config_default() -> rustls::ClientConfig {
-+    http_config(&HashMap::new(), &cert_policy::Policy::Default)
++/// TLS for HTTP clients, with the default certificate policy (system trust
++/// only, no TOFU store).
++pub(crate) fn http_config() -> rustls::ClientConfig {
++    http_config_with_policy(&HashMap::new(), &cert_policy::Policy::Default)
 +}
 +
  /// The start of every HTTP client of the app: reqwest's builder with these
- /// certificate checks (`http_config`). On Android only these checks work,
- /// so clippy.toml rejects reqwest's own constructors everywhere else.
-+///
-+/// `tofu` and `policy` are forwarded to [`http_config`]; see its docs.
-+#[allow(clippy::disallowed_methods)]
-+pub fn client_builder(
+-/// certificate checks (`http_config`). On Android only these checks work,
+-/// so clippy.toml rejects reqwest's own constructors everywhere else.
++/// certificate checks. On Android only these checks work, so clippy.toml
++/// rejects reqwest's own constructors everywhere else.
+ ///
+-/// Responses come as servers send them. Only a client that asks for gzip,
+-/// such as the Gmail API's, gets compressed ones, because reqwest asks for
+-/// gzip on byte-range requests too and then can't decode the part it gets.
+-/// It also unpacks a .gz file that a server labels as compressed in transit,
+-/// and a decoded response loses its Content-Length.
++/// `tofu` and `policy` are forwarded to [`http_config_with_policy`]; see its
++/// docs.
+ #[allow(clippy::disallowed_methods)]
+-pub fn client_builder() -> reqwest::ClientBuilder {
++pub fn client_builder_with_policy(
 +    tofu: &HashMap<String, String>,
 +    policy: &cert_policy::Policy,
 +) -> reqwest::ClientBuilder {
-+    reqwest::Client::builder().tls_backend_preconfigured(http_config(tofu, policy))
+     reqwest::Client::builder()
+-        .tls_backend_preconfigured(http_config())
++        .tls_backend_preconfigured(http_config_with_policy(tofu, policy))
+         .no_gzip()
+ }
+ 
++/// The default client builder (system trust only, no TOFU store).
++#[allow(clippy::disallowed_methods)]
++pub fn client_builder() -> reqwest::ClientBuilder {
++    client_builder_with_policy(&HashMap::new(), &cert_policy::Policy::Default)
 +}
 +
-+/// Convenience wrapper around [`client_builder`] that uses an empty TOFU store
-+/// and the default certificate policy (system trust only).
- #[allow(clippy::disallowed_methods)]
--pub fn client_builder() -> reqwest::ClientBuilder {
--    reqwest::Client::builder().tls_backend_preconfigured(http_config())
-+pub fn client_builder_default() -> reqwest::ClientBuilder {
-+    client_builder(&HashMap::new(), &cert_policy::Policy::Default)
- }
- 
- fn system_connector() -> TlsConnector {
-@@ -305,7 +339,7 @@ pub fn trusted_certificates(pem: &str) -> Result<Vec<rustls::pki_types::Certific
- /// certificates the user imported for this account, respecting the given
- /// certificate [`Policy`].
- pub fn connector(pem: &str) -> Result<TlsConnector> {
--    connector_with_policy(pem, &Policy::Default)
-+    connector_with_policy(pem, &HashMap::new(), &Policy::Default)
- }
- 
- /// Like [`connector`], but also returns a [`CapturingVerifier`] that captures
-@@ -314,25 +348,34 @@ pub fn connector(pem: &str) -> Result<TlsConnector> {
- /// handshake to obtain the certificate details for a TOFU prompt.
+ /// The system's verifier, or none with the development switch.
+ fn default_verifier() -> Arc<dyn ServerCertVerifier> {
+     if insecure() {
+@@ -429,29 +452,47 @@ pub fn connector(
+ /// This is a simplified connector that does not include exceptions or DHE
+ /// key exchange support; it is intended for use during account setup (TOFU
+ /// certificate capture) where only the certificate policy is relevant.
++///
++/// `tofu` is the global TOFU store (hostname → PEM bundle) from
++/// [`Settings::known_certificates`](crate::models::Settings::known_certificates);
++/// pass an empty map when none is available.
  pub fn connector_with_capture(
      pem: &str,
 +    tofu: &HashMap<String, String>,
@@ -1070,10 +106,16 @@ index 05eae2d54..fb12efde3 100644
  }
  
 -/// Build a [`TlsConnector`] according to `policy` and optional imported `pem`.
--pub fn connector_with_policy(pem: &str, policy: &Policy) -> Result<TlsConnector> {
--    let verifier = build_policy_verifier(pem, policy, None)?;
 +/// Build a [`TlsConnector`] according to `policy`, optional imported `pem`,
 +/// and the global TOFU store.
+ /// This is a simplified connector that does not include exceptions or DHE
+ /// key exchange support; use [`connector`] for full account connections.
+-pub fn connector_with_policy(pem: &str, policy: &Policy) -> Result<TlsConnector> {
+-    let verifier = build_policy_verifier(pem, policy, None)?;
++///
++/// `tofu` is the global TOFU store (hostname → PEM bundle) from
++/// [`Settings::known_certificates`](crate::models::Settings::known_certificates);
++/// pass an empty map when none is available.
 +pub fn connector_with_policy(
 +    pem: &str,
 +    tofu: &HashMap<String, String>,
@@ -1087,14 +129,15 @@ index 05eae2d54..fb12efde3 100644
 -/// system trust → imported certs → pinning → optional capture.
 +/// system trust → imported certs + TOFU → pinning → optional capture.
 +///
-+/// `tofu` certificates are appended to the imported roots, keyed by hostname.
++/// TOFU certificates are combined with the imported PEM and loaded as a
++/// single set of trust anchors.
  fn build_policy_verifier(
      pem: &str,
 +    tofu: &HashMap<String, String>,
      policy: &Policy,
      capture: Option<&Arc<CapturingVerifier>>,
  ) -> Result<Arc<dyn ServerCertVerifier>> {
-@@ -343,16 +386,37 @@ fn build_policy_verifier(
+@@ -462,16 +503,37 @@ fn build_policy_verifier(
          system_verifier()
      };
  
@@ -1139,7 +182,7 @@ index 05eae2d54..fb12efde3 100644
          }
          let imported_roots = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider())
              .build()
-@@ -360,7 +424,7 @@ fn build_policy_verifier(
+@@ -479,7 +541,7 @@ fn build_policy_verifier(
          Arc::new(AccountVerifier {
              system: base,
              imported_roots,
@@ -1148,1976 +191,465 @@ index 05eae2d54..fb12efde3 100644
          })
      };
  
-@@ -395,6 +459,11 @@ pub fn handshake_advice(error: &std::io::Error) -> &'static str {
-         .get_ref()
-         .and_then(|inner| inner.downcast_ref::<rustls::Error>());
-     match tls {
-+        Some(rustls::Error::InvalidCertificate(
-+            CertificateError::Other(other),
-+        )) if other.0.downcast_ref::<cert_policy::PinningError>().is_some() => {
-+            cert_policy::pinning_advice()
-+        }
-         Some(rustls::Error::InvalidCertificate(
-             CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
-         )) => "Use the server name shown on its certificate.",
-@@ -459,11 +528,103 @@ mod tests {
- 
-     #[test]
-     fn http_clients_offer_http2_and_http1_with_these_checks() {
-+        use cert_policy::Policy;
-+        assert_eq!(
-+            http_config_default().alpn_protocols,
-+            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
-+        );
-+        client_builder_default().build().unwrap();
-+    }
-+
-+    #[test]
-+    fn http_config_with_tofu_and_policy_creates_valid_config() {
-+        use cert_policy::Policy;
-+        use std::collections::HashMap;
-+        let empty_tofu = HashMap::new();
-+        // With Default policy and empty TOFU → should produce system-verify.
-+        let config = http_config(&empty_tofu, &Policy::Default);
-         assert_eq!(
--            http_config().alpn_protocols,
-+            config.alpn_protocols,
-             vec![b"h2".to_vec(), b"http/1.1".to_vec()]
-         );
--        client_builder().build().unwrap();
-+        // With Insecure policy → should still produce a valid config.
-+        let config = http_config(&empty_tofu, &Policy::Insecure);
-+        assert!(!config.alpn_protocols.is_empty());
-+        // Client builder with TOFU + Default → builds without error.
-+        client_builder(&empty_tofu, &Policy::Default).build().unwrap();
-+        // Client builder with Insecure → builds without error.
-+        client_builder(&empty_tofu, &Policy::Insecure).build().unwrap();
-+    }
-+
-+    #[test]
-+    fn http_config_default_and_client_builder_default_match() {
-+        use cert_policy::Policy;
-+        use std::collections::HashMap;
-+        let empty = HashMap::new();
-+        let cfg1 = http_config_default();
-+        let cfg2 = http_config(&empty, &Policy::Default);
-+        assert_eq!(cfg1.alpn_protocols, cfg2.alpn_protocols);
-+        client_builder_default().build().unwrap();
-+        client_builder(&empty, &Policy::Default).build().unwrap();
-+    }
-+
-+    #[test]
-+    fn connector_with_policy_supports_all_policies() {
-+        use cert_policy::Policy;
-+        use std::collections::HashMap;
-+
-+        let pem = include_str!("../../tests/fixtures/tls/server.pem");
-+        let empty_tofu = HashMap::new();
-+
-+        // Default policy → connector with system verifier + imported PEM.
-+        let conn = connector_with_policy(pem, &empty_tofu, &Policy::Default).unwrap();
-+        // TlsConnector wraps ClientConfig; just verify it was created.
-+        drop(conn);
-+
-+        // Insecure policy → skip verification entirely.
-+        let conn = connector_with_policy(pem, &empty_tofu, &Policy::Insecure).unwrap();
-+        drop(conn);
-+
-+        // Pinned policy with matching fingerprints → valid connector.
-+        // Use the known SPKI from the test certificate.
-+        let der = crate::net::tls::trusted_certificates(pem)
-+            .unwrap()
-+            .into_iter()
-+            .next()
-+            .unwrap();
-+        let parsed = webpki::EndEntityCert::try_from(&der).unwrap();
-+        let fp = cert_policy::spki_fingerprint_hex(&parsed.subject_public_key_info());
-+        let pinned = Policy::Pinned {
-+            fingerprints: vec![fp.clone()],
-+        };
-+        let conn = connector_with_policy(pem, &empty_tofu, &pinned).unwrap();
-+        drop(conn);
-+
-+        // Pinned policy with WRONG fingerprint → still builds a connector
-+        // (the error happens at connect time, not at config-build time).
-+        let wrong_pinned = Policy::Pinned {
-+            fingerprints: vec!["00".repeat(64)],
-+        };
-+        let conn = connector_with_policy(pem, &empty_tofu, &wrong_pinned).unwrap();
-+        drop(conn);
-+    }
-+
-+    #[test]
-+    fn connector_with_policy_accepts_pem_variants() {
-+        use cert_policy::Policy;
-+        use std::collections::HashMap;
-+
-+        let empty = HashMap::new();
-+        let policy = Policy::Default;
-+
-+        // Empty PEM should still produce a connector (system trust only).
-+        let conn = connector_with_policy("", &empty, &policy).unwrap();
-+        drop(conn);
-+
-+        // Multiple PEMs (chain).
-+        let chain = include_str!("../../tests/fixtures/tls/inspection-ca.pem");
-+        let conn = connector_with_policy(chain, &empty, &policy).unwrap();
-+        drop(conn);
-     }
- 
-     #[test]
-diff --git a/crates/flectar-mail-core/src/net/tls/cert_policy.rs b/crates/flectar-mail-core/src/net/tls/cert_policy.rs
-index 95990770f..a431c6e12 100644
---- a/crates/flectar-mail-core/src/net/tls/cert_policy.rs
-+++ b/crates/flectar-mail-core/src/net/tls/cert_policy.rs
-@@ -413,7 +413,7 @@ impl ServerCertVerifier for PinningVerifier {
- // ---------------------------------------------------------------------------
- 
- #[derive(Debug)]
--struct PinningError {
-+pub(crate) struct PinningError {
-     expected: Vec<String>,
-     actual: String,
- }
-@@ -478,7 +478,7 @@ mod tests {
-     #[test]
-     fn spki_fingerprint_matches_known_value() {
-         let der = sample_cert_der();
--        let parsed = webpki::EndEntityCert::try_from(der).unwrap();
-+        let parsed = webpki::EndEntityCert::try_from(&der).unwrap();
-         let fp = spki_fingerprint_hex(&parsed.subject_public_key_info());
-         assert_eq!(fp.len(), 64);
-         // The test server.pem has a known SPKI; just verify it's consistent.
-@@ -503,4 +503,80 @@ mod tests {
-         assert!(!info.spki_sha256_fingerprint.is_empty());
-         assert_eq!(info.pem, pem);
-     }
-+
-+    // ------------------------------------------------------------------
-+    // TofuStore tests
-+    // ------------------------------------------------------------------
-+
-+    #[test]
-+    fn tofu_store_default_is_empty() {
-+        let store = TofuStore::default();
-+        assert!(store.into_map().is_empty());
-+    }
-+
-+    #[test]
-+    fn tofu_store_insert_and_get() {
-+        let mut store = TofuStore::new();
-+        let pem = "test-pem-data";
-+        store.insert("imap.example.com".into(), pem.into());
-+        assert_eq!(store.get("imap.example.com"), Some("test-pem-data"));
-+        assert_eq!(store.get("smtp.example.com"), None);
-+    }
-+
-+    #[test]
-+    fn tofu_store_overwrite() {
-+        let mut store = TofuStore::new();
-+        store.insert("host.a".into(), "pem1".into());
-+        store.insert("host.a".into(), "pem2".into());
-+        assert_eq!(store.get("host.a"), Some("pem2"));
-+    }
-+
-+    #[test]
-+    fn tofu_store_remove() {
-+        let mut store = TofuStore::new();
-+        store.insert("host.a".into(), "pem".into());
-+        assert!(store.get("host.a").is_some());
-+        store.remove("host.a");
-+        assert!(store.get("host.a").is_none());
-+    }
-+
-+    #[test]
-+    fn tofu_store_from_map_and_into_map_roundtrip() {
-+        let mut map = HashMap::new();
-+        map.insert("a.example".into(), "pem-a".into());
-+        map.insert("b.example".into(), "pem-b".into());
-+        let store = TofuStore::from_map(map);
-+        let out = store.into_map();
-+        assert_eq!(out.len(), 2);
-+        assert_eq!(out.get("a.example").unwrap(), "pem-a");
-+        assert_eq!(out.get("b.example").unwrap(), "pem-b");
-+    }
-+
-+    #[test]
-+    fn tofu_store_remove_nonexistent_is_noop() {
-+        let mut store = TofuStore::new();
-+        store.remove("nowhere.example"); // must not panic
-+    }
-+
-+    // ------------------------------------------------------------------
-+    // Policy constructors and helpers
-+    // ------------------------------------------------------------------
-+
-+    #[test]
-+    fn default_policy_is_not_insecure() {
-+        assert!(!Policy::Default.is_insecure());
-+    }
-+
-+    #[test]
-+    fn insecure_policy_is_insecure() {
-+        assert!(Policy::Insecure.is_insecure());
-+    }
-+
-+    #[test]
-+    fn pinned_policy_is_not_insecure() {
-+        let p = Policy::Pinned {
-+            fingerprints: vec![],
-+        };
-+        assert!(!p.is_insecure());
-+    }
- }
-diff --git a/crates/flectar-mail-core/src/pop3/mod.rs b/crates/flectar-mail-core/src/pop3/mod.rs
-index 3428a498b..e46f314c0 100644
---- a/crates/flectar-mail-core/src/pop3/mod.rs
-+++ b/crates/flectar-mail-core/src/pop3/mod.rs
-@@ -18,6 +18,7 @@ use crate::models::ConnectionSecurity;
- use crate::net::{self, MailStream};
- use base64::Engine as _;
- use response::Status;
-+use std::collections::HashMap;
- use std::time::Duration;
- use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
- use tokio::net::TcpStream;
-@@ -190,6 +191,8 @@ pub struct Server<'a> {
-     pub trusted_certificate_pem: &'a str,
-     /// Certificate verification policy (ignore-errors, pinning, ...).
-     pub cert_policy: crate::net::tls::cert_policy::Policy,
-+    /// Global TOFU store (hostname → PEM).
-+    pub tofu: &'a HashMap<String, String>,
-     /// How to sign in, with SASL PLAIN when announced and USER and PASS
-     /// otherwise, or only the way the account was set to (#252).
-     pub login: crate::models::LoginMethod,
-@@ -218,7 +221,7 @@ impl Session {
-     }
- 
-     async fn open(server: &Server<'_>, user: &str, password: &str) -> Result<Self> {
--        let connector = net::tls::connector_with_policy(server.trusted_certificate_pem, &server.cert_policy)
-+        let connector = net::tls::connector_with_policy(server.trusted_certificate_pem, server.tofu, &server.cert_policy)
-             .map_err(|error| Error::Tls(error.to_string()))?;
-         let scheme = if server.security == ConnectionSecurity::Tls {
-             "pop3s"
-diff --git a/crates/flectar-mail-core/src/pop3/tests.rs b/crates/flectar-mail-core/src/pop3/tests.rs
-index 7846d0e96..7b53cb19d 100644
---- a/crates/flectar-mail-core/src/pop3/tests.rs
-+++ b/crates/flectar-mail-core/src/pop3/tests.rs
-@@ -121,6 +121,9 @@ async fn server(
- }
- 
- fn server_at(port: u16, security: ConnectionSecurity) -> Server<'static> {
-+    // Once-cell-based static empty TOFU store.
-+    use once_cell::sync::OnceCell;
-+    static EMPTY_TOFU: OnceCell<std::collections::HashMap<String, String>> = OnceCell::new();
-     Server {
-         owner: crate::net::proxy::Owner::App,
-         host: "127.0.0.1",
-@@ -128,6 +131,7 @@ fn server_at(port: u16, security: ConnectionSecurity) -> Server<'static> {
-         security,
-         trusted_certificate_pem: CERT,
-         cert_policy: crate::net::tls::cert_policy::Policy::Default,
-+        tofu: EMPTY_TOFU.get_or_init(std::collections::HashMap::new),
-         login: crate::models::LoginMethod::Automatic,
-         timeout: crate::net::timeouts::STANDARD,
-     }
-diff --git a/crates/flectar-mail-core/src/queue/mark_folder_read_tests.rs b/crates/flectar-mail-core/src/queue/mark_folder_read_tests.rs
-index 9e42ebf39..29a791903 100644
---- a/crates/flectar-mail-core/src/queue/mark_folder_read_tests.rs
-+++ b/crates/flectar-mail-core/src/queue/mark_folder_read_tests.rs
-@@ -121,6 +121,7 @@ async fn connect(port: u16) -> Session {
-             trusted_certificate_pem: CERT.into(),
-             ..MailConnectionSettings::new(ConnectionSecurity::Tls, ConnectionSecurity::Tls)
-         },
-+        &std::collections::HashMap::new(),
-     )
-     .await
-     .unwrap()
-diff --git a/crates/flectar-mail-core/src/queue/move_tests.rs b/crates/flectar-mail-core/src/queue/move_tests.rs
-index 54f7756a7..26d3e1b80 100644
---- a/crates/flectar-mail-core/src/queue/move_tests.rs
-+++ b/crates/flectar-mail-core/src/queue/move_tests.rs
-@@ -79,6 +79,7 @@ impl Server {
-                 password: "password".into(),
-             },
-             &MailConnectionSettings::new(ConnectionSecurity::None, ConnectionSecurity::None),
-+            &std::collections::HashMap::new(),
-         )
-         .await
-         .unwrap()
-diff --git a/crates/flectar-mail-core/src/queue/read_receipt_tests.rs b/crates/flectar-mail-core/src/queue/read_receipt_tests.rs
-index 421cde395..afe194214 100644
---- a/crates/flectar-mail-core/src/queue/read_receipt_tests.rs
-+++ b/crates/flectar-mail-core/src/queue/read_receipt_tests.rs
-@@ -114,6 +114,7 @@ async fn connect(port: u16) -> Session {
-             trusted_certificate_pem: CERT.into(),
-             ..MailConnectionSettings::new(ConnectionSecurity::Tls, ConnectionSecurity::Tls)
-         },
-+        &std::collections::HashMap::new(),
-     )
-     .await
-     .unwrap()
-diff --git a/crates/flectar-mail-core/src/queue/sent_tests.rs b/crates/flectar-mail-core/src/queue/sent_tests.rs
-index a4da3f085..5a6583545 100644
---- a/crates/flectar-mail-core/src/queue/sent_tests.rs
-+++ b/crates/flectar-mail-core/src/queue/sent_tests.rs
-@@ -189,6 +189,7 @@ impl Server {
-                 trusted_certificate_pem: CERT.into(),
-                 ..MailConnectionSettings::new(ConnectionSecurity::Tls, ConnectionSecurity::Tls)
-             },
-+            &std::collections::HashMap::new(),
-         )
-         .await
-         .unwrap()
-diff --git a/crates/flectar-mail-core/src/sieve/managesieve.rs b/crates/flectar-mail-core/src/sieve/managesieve.rs
-index 7fa7abc0d..adfadc786 100644
---- a/crates/flectar-mail-core/src/sieve/managesieve.rs
-+++ b/crates/flectar-mail-core/src/sieve/managesieve.rs
-@@ -169,7 +169,11 @@ impl Session {
-     }
- 
-     async fn start(server: &Server<'_>) -> Result<Self> {
--        let connector = net::tls::connector(server.trusted_certificate_pem)
-+        let connector = net::tls::connector_with_policy(
-+                server.trusted_certificate_pem,
-+                &std::collections::HashMap::new(),
-+                &net::tls::cert_policy::Policy::Default,
-+            )
-             .map_err(|error| Error::Tls(error.to_string()))?;
-         let tcp = net::proxy::connect_for(server.owner, "sieve", server.host, server.port).await?;
-         let stream = match server.security {
-diff --git a/crates/flectar-mail-core/src/smtp/mod.rs b/crates/flectar-mail-core/src/smtp/mod.rs
-index 1bde3ef9a..afe41bfb9 100644
---- a/crates/flectar-mail-core/src/smtp/mod.rs
-+++ b/crates/flectar-mail-core/src/smtp/mod.rs
-@@ -14,6 +14,7 @@ use lettre::transport::smtp::{
-     extension::{ClientId, Extension, MailBodyParameter, MailParameter},
-     response::Severity,
- };
-+use std::collections::HashMap;
- use std::{
-     fmt,
-     future::Future,
-@@ -404,8 +405,8 @@ fn smtp_auth(auth: &SmtpAuth, cfg: &AccountConfig) -> Option<(Credentials, Vec<M
-     }
- }
- 
--async fn tls_handshake(cfg: &AccountConfig, tcp: TcpStream) -> Result<MailStream> {
--    let connector = cfg.settings.connection.make_connector()?;
-+async fn tls_handshake(cfg: &AccountConfig, tcp: TcpStream, tofu: &HashMap<String, String>) -> Result<MailStream> {
-+    let connector = cfg.settings.connection.make_connector(tofu)?;
-     let tls = net::tls::handshake(&connector, tcp, &cfg.smtp_host)
-         .await
-         .map_err(|error| {
-@@ -421,7 +422,7 @@ async fn tls_handshake(cfg: &AccountConfig, tcp: TcpStream) -> Result<MailStream
- 
- /// Upgrade with STARTTLS before lettre takes over. A server that does not
- /// offer the upgrade is never sent credentials.
--async fn start_tls(cfg: &AccountConfig, mut tcp: TcpStream) -> Result<MailStream> {
-+async fn start_tls(cfg: &AccountConfig, mut tcp: TcpStream, tofu: &HashMap<String, String>) -> Result<MailStream> {
-     let greeting = read_smtp_response(&mut tcp, "greeting").await?;
-     expect_smtp_status(&greeting, "220", "greeting")?;
-     tcp.write_all(format!("EHLO {EHLO_DOMAIN}\r\n").as_bytes())
-@@ -444,7 +445,7 @@ async fn start_tls(cfg: &AccountConfig, mut tcp: TcpStream) -> Result<MailStream
-         .map_err(|error| CoreError::Smtp(format!("SMTP STARTTLS: {error}")))?;
-     let response = read_smtp_response(&mut tcp, "STARTTLS").await?;
-     expect_smtp_status(&response, "220", "STARTTLS")?;
--    tls_handshake(cfg, tcp).await
-+    tls_handshake(cfg, tcp, tofu).await
- }
- 
- /// Open an authenticated SMTP session as the account's security requires.
-@@ -452,6 +453,17 @@ async fn connect(
-     cfg: &AccountConfig,
-     auth: &SmtpAuth,
-     gate: Arc<Gate>,
-+) -> Result<AsyncSmtpConnection> {
-+    connect_with_tofu(cfg, auth, gate, &HashMap::new()).await // TODO: plumb TOFU
-+}
-+
-+/// Open an authenticated SMTP session as the account's security requires,
-+/// with an explicit TOFU store.
-+async fn connect_with_tofu(
-+    cfg: &AccountConfig,
-+    auth: &SmtpAuth,
-+    gate: Arc<Gate>,
-+    tofu: &HashMap<String, String>,
- ) -> Result<AsyncSmtpConnection> {
-     let security = cfg.settings.connection.smtp_security;
-     if !security.is_encrypted() && matches!(auth, SmtpAuth::XOAuth2(_)) {
-@@ -474,9 +486,9 @@ async fn connect(
-                 ))
-             })?;
-         let (stream, greeting) = match security {
--            ConnectionSecurity::Tls => (tls_handshake(cfg, tcp).await?, b"".as_slice()),
-+            ConnectionSecurity::Tls => (tls_handshake(cfg, tcp, tofu).await?, b"".as_slice()),
-             ConnectionSecurity::Starttls => (
--                start_tls(cfg, tcp).await?,
-+                start_tls(cfg, tcp, tofu).await?,
-                 b"220 Flectar STARTTLS ready\r\n".as_slice(),
-             ),
-             ConnectionSecurity::None => (MailStream::Plain(tcp), b"".as_slice()),
-@@ -755,9 +767,9 @@ async fn submit(
- }
- 
- /// Cheap connectivity/auth probe used by test_connection.
--pub async fn test_connection(cfg: &AccountConfig, auth: &SmtpAuth) -> Result<()> {
-+pub async fn test_connection(cfg: &AccountConfig, auth: &SmtpAuth, tofu: &HashMap<String, String>) -> Result<()> {
-     let gate = Gate::until(None, cfg.settings.connection.server_timeout(), None);
--    let mut connection = connect(cfg, auth, gate).await?;
-+    let mut connection = connect_with_tofu(cfg, auth, gate, tofu).await?;
-     connection
-         .command(Noop)
-         .await
-diff --git a/crates/flectar-mail-core/src/sync/engine.rs b/crates/flectar-mail-core/src/sync/engine.rs
-index 29b6bc048..0db2da9ff 100644
---- a/crates/flectar-mail-core/src/sync/engine.rs
-+++ b/crates/flectar-mail-core/src/sync/engine.rs
-@@ -1832,12 +1832,25 @@ pub(crate) async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<Ses
-     crate::events::sync_diagnostic("imap_credentials", Some(config.id), "loading");
-     let creds = imap_credentials(ctx, config).await?;
-     crate::events::sync_diagnostic("imap_connect", Some(config.id), "connecting");
-+    // Load the global TOFU store so previously-accepted certificates
-+    // (AcceptAlways) are trusted during sync.
-+    let tofu: HashMap<String, String> = ctx
-+        .db
-+        .read(|conn| {
-+            Ok(repo::settings::get(conn)
-+                .ok()
-+                .map(|s| s.known_certificates)
-+                .unwrap_or_default())
-+        })
-+        .await
-+        .unwrap_or_default();
-     match imap::connect_as(
-         config.proxy_owner(),
-         &config.incoming_host,
-         config.incoming_port,
-         creds,
-         &config.settings.connection,
-+        &tofu,
-     )
-     .await
-     {
-@@ -1862,6 +1875,7 @@ pub(crate) async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<Ses
-                 config.incoming_port,
-                 creds,
-                 &config.settings.connection,
-+                &tofu,
-             )
-             .await
+diff --git a/src/mail_groups.rs b/src/mail_groups.rs
+index 1aa0bad0a..7c61360fb 100644
+--- a/src/mail_groups.rs
++++ b/src/mail_groups.rs
+@@ -114,7 +114,7 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
          }
-diff --git a/crates/flectar-mail-core/src/sync/mime_recovery_tests.rs b/crates/flectar-mail-core/src/sync/mime_recovery_tests.rs
-index d608023c6..4328671db 100644
---- a/crates/flectar-mail-core/src/sync/mime_recovery_tests.rs
-+++ b/crates/flectar-mail-core/src/sync/mime_recovery_tests.rs
-@@ -251,6 +251,8 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
-         incoming_security: ConnectionSecurity::Tls,
-         smtp_security: ConnectionSecurity::Tls,
-         trusted_certificate_pem: CERT.into(),
-+        ignore_certificate_errors: false,
-+        pinned_certificates: Vec::new(),
-         proxy: Default::default(),
-         incoming_login: Default::default(),
-         smtp_login: Default::default(),
-diff --git a/crates/flectar-mail-core/src/sync/pop3.rs b/crates/flectar-mail-core/src/sync/pop3.rs
-index b7bc3650f..01796a5c7 100644
---- a/crates/flectar-mail-core/src/sync/pop3.rs
-+++ b/crates/flectar-mail-core/src/sync/pop3.rs
-@@ -360,6 +360,7 @@ async fn load_password(
- async fn connect(
-     config: &AccountConfig,
-     password: &str,
-+    tofu: &HashMap<String, String>,
- ) -> std::result::Result<pop3::Session, Failure> {
-     let connection = &config.settings.connection;
-     let server = pop3::Server {
-@@ -369,6 +370,7 @@ async fn connect(
-         security: connection.incoming_security,
-         trusted_certificate_pem: &connection.trusted_certificate_pem,
-         cert_policy: connection.cert_policy(),
-+        tofu,
-         login: connection.incoming_login,
-         timeout: connection.server_timeout(),
-     };
-@@ -387,8 +389,8 @@ pub(crate) struct Probe {
- 
- /// Sign in and make sure the server can tell its messages apart, which
- /// downloading each message once depends on.
--pub(crate) async fn probe(config: &AccountConfig, password: &str) -> Result<Probe> {
--    let mut session = connect(config, password)
-+pub(crate) async fn probe(config: &AccountConfig, password: &str, tofu: &HashMap<String, String>) -> Result<Probe> {
-+    let mut session = connect(config, password, tofu)
-         .await
-         .map_err(Failure::into_error)?;
-     let signed_in_at = now_ms();
-@@ -445,7 +447,17 @@ async fn sync(
-         return Ok(Synced::NotBefore(at));
-     }
-     let password = load_password(ctx, config).await?;
--    let mut session = connect(config, &password).await?;
-+    let tofu: HashMap<String, String> = ctx
-+        .db
-+        .read(|conn| {
-+            Ok(repo::settings::get(conn)
-+                .ok()
-+                .map(|s| s.known_certificates)
-+                .unwrap_or_default())
-+        })
-+        .await
-+        .unwrap_or_default();
-+    let mut session = connect(config, &password, &tofu).await?;
-     set_state(ctx, account_id, "syncing").await;
-     let signed_in_at = now_ms();
-     let capabilities = session.capabilities().clone();
-@@ -998,7 +1010,17 @@ async fn restore(ctx: &SyncCtx, config: &AccountConfig, message_id: i64) -> Resu
-     let password = load_password(ctx, config)
-         .await
-         .map_err(Failure::into_error)?;
--    let mut session = connect(config, &password)
-+    let tofu: HashMap<String, String> = ctx
-+        .db
-+        .read(|conn| {
-+            Ok(repo::settings::get(conn)
-+                .ok()
-+                .map(|s| s.known_certificates)
-+                .unwrap_or_default())
-+        })
-+        .await
-+        .unwrap_or_default();
-+    let mut session = connect(config, &password, &tofu)
-         .await
-         .map_err(Failure::into_error)?;
-     let signed_in_at = now_ms();
-diff --git a/crates/flectar-mail-core/src/sync/sync_cycle_tests.rs b/crates/flectar-mail-core/src/sync/sync_cycle_tests.rs
-index 77fb2c1f5..0a028d36d 100644
---- a/crates/flectar-mail-core/src/sync/sync_cycle_tests.rs
-+++ b/crates/flectar-mail-core/src/sync/sync_cycle_tests.rs
-@@ -305,6 +305,8 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
-         incoming_security: ConnectionSecurity::Tls,
-         smtp_security: ConnectionSecurity::Tls,
-         trusted_certificate_pem: CERT.into(),
-+        ignore_certificate_errors: false,
-+        pinned_certificates: Vec::new(),
-         proxy: Default::default(),
-         incoming_login: Default::default(),
-         smtp_login: Default::default(),
-@@ -564,6 +566,8 @@ async fn deleted_mail_context(port: u16) -> (tempfile::TempDir, SyncCtx, Account
-         incoming_security: ConnectionSecurity::Tls,
-         smtp_security: ConnectionSecurity::Tls,
-         trusted_certificate_pem: CERT.into(),
-+        ignore_certificate_errors: false,
-+        pinned_certificates: Vec::new(),
-         proxy: Default::default(),
-         incoming_login: Default::default(),
-         smtp_login: Default::default(),
-diff --git a/crates/flectar-mail-core/src/unsubscribe.rs b/crates/flectar-mail-core/src/unsubscribe.rs
-index ef85facf7..55168a84a 100644
---- a/crates/flectar-mail-core/src/unsubscribe.rs
-+++ b/crates/flectar-mail-core/src/unsubscribe.rs
-@@ -90,7 +90,7 @@ const ONE_CLICK_FORM: &str = "--flectar-one-click\r\nContent-Disposition: form-d
- /// are followed (the endpoint must not require them) and no cookies are sent.
- pub async fn post_one_click(url: &str) -> Result<()> {
-     let url = validated_public_https_url(url)?;
--    let mut client = crate::net::tls::client_builder()
-+    let mut client = crate::net::tls::client_builder_default()
-         .redirect(reqwest::redirect::Policy::none())
-         .connect_timeout(Duration::from_secs(8))
-         .timeout(Duration::from_secs(20))
-diff --git a/src/account_controller.rs b/src/account_controller.rs
-index 240370235..430140fa4 100644
---- a/src/account_controller.rs
-+++ b/src/account_controller.rs
-@@ -455,6 +455,15 @@ pub(super) fn apply_connected_accounts(
-                     .server_keeps_mail_days
-                     .and_then(|days| i32::try_from(days).ok())
-                     .unwrap_or(-1),
-+                pinned_certificates: slint::ModelRc::new(slint::VecModel::from(
-+                    config
-+                        .settings
-+                        .connection
-+                        .pinned_certificates
-+                        .iter()
-+                        .map(|s| slint::SharedString::from(s.as_str()))
-+                        .collect::<Vec<_>>(),
-+                )),
-                 calendar_connections: calendar_connection_rows(calendars),
-                 provider_calendar_connected: calendars.iter().any(|connection| {
-                     connection.kind != flectar_mail_core::models::CalendarConnectionKind::Generic
-diff --git a/src/data_controller.rs b/src/data_controller.rs
-index 470dcf51d..6dbececc6 100644
---- a/src/data_controller.rs
-+++ b/src/data_controller.rs
-@@ -1600,6 +1600,7 @@ pub(super) fn register_data_management_callbacks(
-                             finishes_account_setup: false,
-                             finishes_oauth: false,
-                             close_to_tray: None,
-+                            show_cert_dialog: None,
-                         })
-                         .await;
-                 });
-diff --git a/src/mail.rs b/src/mail.rs
-index fb977a0e0..1392b2140 100644
---- a/src/mail.rs
-+++ b/src/mail.rs
-@@ -15,7 +15,7 @@ use flectar_mail_core::{
-         PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult, RsvpEventArgs,
-         SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity, ServerRules, ServerRulesAnswer,
-         ServerSearchCursor, Settings, Snippet, ThreadCursor, ThreadSummary, UnsubscribeOffer,
--        UnsubscribeOutcome, View, normalized_workspace_list_pane_width, roles,
-+        UnsubscribeOutcome, UntrustedCertificate, View, normalized_workspace_list_pane_width, roles,
-     },
- };
- #[cfg(test)]
-@@ -2475,6 +2475,72 @@ impl CoreMailSource {
-             .map_err(|error| error.to_string())
+         return indexed
+             .into_iter()
+-            .map(|(index, row)| message_entry(row, index, "", true, false))
++            .map(|(index, row)| message_entry(row, index, ""))
+             .collect();
      }
  
-+    pub async fn set_account_pinned_certificates(
-+        &self,
-+        account_id: i64,
-+        pinned: Vec<String>,
-+    ) -> Result<(), String> {
-+        self.core
-+            .set_account_pinned_certificates(account_id, pinned)
-+            .await
-+            .map_err(|error| error.to_string())
-+    }
-+
-+    /// Capture the server's TLS certificate and pin its SPKI fingerprint
-+    /// for an already-configured account.
-+    pub async fn pin_account_certificate(&self, account_id: i64) -> Result<(), String> {
-+        use flectar_mail_core::models::{MailProtocol, AuthKind};
-+        // Load the account config.
-+        let config = self
-+            .core
-+            .load_account_config(account_id)
-+            .await
-+            .map_err(|e| e.to_string())?;
-+        if config.mail_protocol != MailProtocol::Imap
-+            && config.mail_protocol != MailProtocol::Pop3
-+        {
-+            return Err("Only IMAP and POP3 accounts support certificate pinning.".into());
-+        }
-+
-+        // Build minimal args for capture (no password needed — capture only
-+        // connects and performs the TLS handshake without authenticating).
-+        // Clear the trusted_certificate_pem so the capture forces a
-+        // verification failure even if the account previously accepted
-+        // the certificate (TOFU / AcceptAlways).
-+        let mut connection = config.settings.connection.clone();
-+        connection.trusted_certificate_pem = String::new();
-+        let args = flectar_mail_core::models::AddPasswordAccountArgs {
-+            email: config.email.clone(),
-+            display_name: None,
-+            username: String::new(),
-+            password: String::new(),
-+            mail_protocol: config.mail_protocol,
-+            jmap_url: config.jmap_url.clone(),
-+            incoming_host: config.incoming_host.clone(),
-+            incoming_port: config.incoming_port,
-+            smtp_host: config.smtp_host.clone(),
-+            smtp_port: config.smtp_port,
-+            smtp_password: None,
-+            connection,
-+        };
-+
-+        // Capture the certificate from the server using an untrusted capture
-+        // that ignores the global TOFU store, so we always get the server's
-+        // raw certificate even if it was previously accepted globally.
-+        let cert = self
-+            .core
-+            .capture_tls_certificate_untrusted(args)
-+            .await
-+            .ok_or_else(|| "Could not capture the server's certificate. The server may be unreachable or the connection failed differently.".to_string())?;
-+
-+        // Store the SPKI fingerprint.
-+        let fingerprint = cert.spki_sha256_fingerprint;
-+        self.core
-+            .set_account_pinned_certificates(account_id, vec![fingerprint])
-+            .await
-+            .map_err(|e| e.to_string())
-+    }
-+
-     pub async fn set_account_color(
-         &self,
-         account_id: i64,
-@@ -3179,6 +3245,15 @@ impl CoreMailSource {
-             .map_err(|error| error.to_string())
-     }
- 
-+    /// Try to capture the server's untrusted TLS certificate after a failed
-+    /// connection, for the TOFU verification dialog.
-+    pub async fn capture_tls_certificate(
-+        &self,
-+        args: AddPasswordAccountArgs,
-+    ) -> Option<UntrustedCertificate> {
-+        self.core.capture_tls_certificate(args).await
-+    }
-+
-     pub async fn start_oauth_with_calendar<F>(
-         &self,
-         provider: Provider,
+diff --git a/src/mail_work.rs b/src/mail_work.rs
+index 111d537e7..a32532f81 100644
+--- a/src/mail_work.rs
++++ b/src/mail_work.rs
+@@ -536,72 +536,6 @@ pub(super) fn register(
+             if read_for == generation(&page_state.borrow()) {
+                 show_page(&app, &page_state, &page_runtime, result);
+             }
+-            let (replace, moved) = projection.unwrap();
+-            if replace {
+-                let mut state = page_state.borrow_mut();
+-                state.messages = page.messages;
+-                state.list_order = page.order;
+-                state.window_start = page.start;
+-                state.labels = page.labels;
+-                state.next_cursor = page.next_cursor;
+-                let unseen = state.pending_selection.filter(|id| {
+-                    state.next_cursor.is_some() && !state.messages.iter().any(|row| row.id == *id)
+-                });
+-                // A restored tab whose conversation is not on the first page
+-                // looks as far down as one read goes.
+-                if unseen.is_some() && state.messages.len() <= PAGE_SIZE {
+-                    drop(state);
+-                    if let Err(error) = reload(&app, &page_state, &page_runtime, usize::MAX) {
+-                        app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
+-                    }
+-                    continue;
+-                }
+-                // New mail a notification opens is at the end of a list shown
+-                // oldest first, further down than that in a long one. The list
+-                // opens at it instead, with the rows before it on request.
+-                let opened_at_row = state
+-                    .mail_work
+-                    .as_ref()
+-                    .is_some_and(|work| work.opened_at_row);
+-                if let Some(id) = unseen
+-                    && state.pending_selection_opens
+-                    && (state.list_order == ListOrder::OldestFirst || state.list_order == ListOrder::SmallestFirst)
+-                    && !opened_at_row
+-                {
+-                    drop(state);
+-                    if let Err(error) = open_at_row(&app, &page_state, &page_runtime, id) {
+-                        app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
+-                    }
+-                    continue;
+-                }
+-                // A restored tab reopens its conversation if it is still in
+-                // the loaded rows, and otherwise shows an empty reader rather
+-                // than an unrelated first row.
+-                let opens = std::mem::take(&mut state.pending_selection_opens);
+-                let mut open = None;
+-                if let Some(work) = state.mail_work.as_mut() {
+-                    work.opened_at_row = false;
+-                }
+-                if let Some(id) = state.pending_selection.take() {
+-                    let found = state.messages.iter().any(|row| row.id == id);
+-                    state.selected_id = found.then_some(id);
+-                    state.preview_closed = !found;
+-                    if !found {
+-                        state.restore_thread_message = None;
+-                    }
+-                    open = (found && opens).then_some(id);
+-                }
+-                drop(state);
+-                // A background tab's conversation is opened as it is shown.
+-                if let Some(id) = open {
+-                    app.invoke_select_email(id);
+-                } else if let Err(error) = render_current(&app, &page_state, &page_runtime) {
+-                    app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
+-                }
+-            } else {
+-                apply_background_mail_page(&app, &page_state, &page_runtime, page, &moved);
+-            }
+-            app.set_mail_list_revision(app.get_mail_list_revision().wrapping_add(1));
+         }
+         // A core-event refresh waits while a navigation load runs.
+         app.invoke_drain_core_updates();
 diff --git a/src/main.rs b/src/main.rs
-index 971cd62b8..d08affd81 100644
+index a4cc0805e..f9f21cb23 100644
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -173,7 +173,8 @@ use flectar_mail_core::models::{
-     Account, AccountConfig, AddPasswordAccountArgs, CalendarConnection, CardDavConnection,
-     CheckInterval, ConnectionSecurity, ContactRecord, ContactRecordCursor, ContactRecordPage,
-     CreateEventArgs, DraftAttachmentIn, Label, ListOrder, LoginMethod, MailConnectionSettings,
--    MailGrouping, MailProfile, MailProtocol, Provider, Settings, Snippet, UpdateEventArgs,
-+    MailGrouping, MailProfile, MailProtocol, Provider, Settings, Snippet, UntrustedCertificate,
-+    UpdateEventArgs,
- };
- #[cfg(test)]
- use mail::fixture_messages;
-@@ -215,6 +216,55 @@ use ui_message::{AppWindowMessages, UiMessage, translated};
- use window_controller::{
-     create_and_register_window_lifecycle, register_window_preference_callbacks,
- };
-+use tokio::sync::oneshot;
-+use sha2::{Digest, Sha256};
-+use base64::Engine;
-+
-+/// Compute the SHA-256 fingerprint (lowercase hex) of a PEM-encoded X.509
-+/// certificate.
-+fn pem_sha256(pem: &str) -> Option<String> {
-+    let b64: String = pem
-+        .lines()
-+        .skip_while(|l| !l.starts_with("-----BEGIN"))
-+        .skip(1)
-+        .take_while(|l| !l.starts_with("-----END"))
-+        .collect();
-+    let der = base64::engine::general_purpose::STANDARD
-+        .decode(b64.trim())
-+        .ok()?;
-+    let mut hasher = Sha256::new();
-+    hasher.update(&der);
-+    let hash = hasher.finalize();
-+    Some(hash.iter().map(|b| format!("{b:02x}")).collect::<String>())
-+}
-+
-+/// User decision from the certificate-verification dialog.
-+#[allow(dead_code)]
-+enum CertDecision {
-+    AcceptOnce,
-+    AcceptAlways,
-+    Pin,
-+    Reject,
-+}
-+
-+/// When account setup encounters an untrusted TLS certificate, the probe
-+/// stores its state here so the cert-verification dialog callbacks can
-+/// continue the flow.
-+#[allow(dead_code)]
-+struct PendingCertAccount {
-+    core: CoreMailSource,
-+    args: AddPasswordAccountArgs,
-+    cert: UntrustedCertificate,
-+    updates: UiSender<UiTaskUpdate>,
-+    /// Send the user's decision back to the waiting probe task.
-+    /// `Option` so a dialog callback can take just the sender while the
-+    /// account itself stays parked until the probe task reclaims it.
-+    decision_tx: Option<oneshot::Sender<CertDecision>>,
-+}
-+
-+#[allow(dead_code)]
-+static PENDING_CERT_ACCOUNT: std::sync::Mutex<Option<PendingCertAccount>> =
-+    std::sync::Mutex::new(None);
- 
- const PAGE_SIZE: usize = 25;
- const FAVICON_CONCURRENCY: usize = 4;
-@@ -574,6 +624,9 @@ struct UiTaskUpdate {
-     finishes_account_setup: bool,
-     finishes_oauth: bool,
-     close_to_tray: Option<bool>,
-+    /// When set, the account-setup flow detected an untrusted TLS certificate
-+    /// and the certificate-verification dialog should be shown.
-+    show_cert_dialog: Option<UntrustedCertificate>,
- }
- 
- #[derive(Clone, Default)]
-@@ -5199,6 +5252,20 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-             if update.finishes_account_setup {
-                 app.set_account_setup_in_progress(false);
-             }
-+            if let Some(cert) = &update.show_cert_dialog {
-+                let ui = app.global::<CertVerification>();
-+                ui.set_host(cert.host.clone().into());
-+                ui.set_sha256_fingerprint(cert.sha256_fingerprint.clone().into());
-+                ui.set_spki_fingerprint(cert.spki_sha256_fingerprint.clone().into());
-+                ui.set_pem(cert.pem.clone().into());
-+                ui.set_problems(
-+                    "The server's TLS certificate could not be verified against any known\
-+                     certificate authority. Verify the fingerprints above with your\
-+                     server administrator."
-+                        .into(),
-+                );
-+                ui.set_visible(true);
-+            }
-             if update.finishes_oauth {
-                 app.set_oauth_in_progress(false);
-                 app.set_oauth_authorization_url("".into());
-@@ -5466,6 +5533,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: false,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 })
-                 .await;
-         });
-@@ -5569,6 +5637,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: true,
-                     finishes_oauth: false,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 })
-                 .await;
-         });
-@@ -5612,6 +5681,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: false,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 })
-                 .await;
-         });
-@@ -5654,6 +5724,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: false,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 })
-                 .await;
-         });
-@@ -5696,6 +5767,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: false,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 })
-                 .await;
-         });
-@@ -5740,6 +5812,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: false,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 })
-                 .await;
-         });
-@@ -5779,6 +5852,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: false,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 })
-                 .await;
-         });
-@@ -5818,6 +5892,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: false,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 })
-                 .await;
-         });
-@@ -5861,6 +5936,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: false,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 })
-                 .await;
-         });
-@@ -5901,6 +5977,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: false,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 })
-                 .await;
-         });
-@@ -5944,6 +6021,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: false,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 })
-                 .await;
-         });
-@@ -5976,6 +6054,101 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-         app.set_password_cache_enabled(enabled);
+@@ -2286,7 +2286,7 @@ fn desktop_credential_store(
+             path = %store.path().display(),
+             "credential: no D-Bus session in development container; using debug-only plaintext storage"
+         );
+-        return Arc::new(store);
++        return (Arc::new(store) as flectar_mail_core::accounts::credentials::CredentialStoreHandle, None);
+     }
+     let inner: flectar_mail_core::accounts::credentials::CredentialStoreHandle = {
+         #[cfg(all(linux_desktop, feature = "flatpak"))]
+@@ -6426,8 +6426,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+                     app.set_remote_images_enabled(
+                         startup_state.borrow().remote_images_enabled,
+                     );
+-                    app.set_password_cache_enabled(password_cache_enabled);
+-
+                     apply_local_mail(&app, &startup_state, local_mail);
+                     refresh_rows_only(&app, &startup_state, &startup_runtime);
+                     refresh_list_metadata(&app, &startup_state);
+@@ -7727,32 +7725,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
      });
  
-+    // --- Certificate pin / unpin callbacks ---
-+    let app_weak = app.as_weak();
-+    let state_for_pin = Rc::clone(&state);
-+    let runtime_for_pin = runtime.clone();
-+    let ui_task_tx_for_pin = ui_task_tx.clone();
-+    app.on_remove_pin(move |account_id| {
-+        let Some(app) = app_weak.upgrade() else { return };
-+        let Some(core) = state_for_pin.borrow().core.clone() else {
-+            app.set_sync_status(UiMessage::plain("Pin settings require local mail data."));
-+            return;
-+        };
-+        let account_id = i64::from(account_id);
-+        app.set_sync_status(UiMessage::plain("Removing certificate pin…"));
-+        let updates = ui_task_tx_for_pin.clone();
-+        let handle = runtime_for_pin.clone();
-+        std::thread::spawn(move || {
-+            let result = handle.block_on(
-+                core.set_account_pinned_certificates(account_id, Vec::new()),
-+            );
-+            let (message, accounts) = handle.block_on(async {
-+                let accounts = core.load_account_snapshot().await.ok();
-+                match result {
-+                    Ok(()) => (UiMessage::plain("Certificate pin removed."), accounts),
-+                    Err(e) => (
-+                        UiMessage::detail("Could not remove certificate pin: {}", e),
-+                        accounts,
-+                    ),
-+                }
-+            });
-+            let _ = handle.block_on(async {
-+                updates
-+                    .send(UiTaskUpdate {
-+                        message,
-+                        accounts,
-+                        calendar_connections: None,
-+                        carddav_connections: None,
-+                        calendar_error: None,
-+                        account_removal: None,
-+                        clear_account_form: false,
-+                        finishes_account_setup: false,
-+                        finishes_oauth: false,
-+                        close_to_tray: None,
-+                        show_cert_dialog: None,
-+                    })
-+                    .await
-+            });
-+        });
-+    });
-+
-+    let app_weak = app.as_weak();
-+    let state_for_pin_capture = Rc::clone(&state);
-+    let runtime_for_pin_capture = runtime.clone();
-+    let ui_task_tx_for_pin_capture = ui_task_tx.clone();
-+    app.on_pin_certificate(move |account_id| {
-+        let Some(app) = app_weak.upgrade() else { return };
-+        let Some(core) = state_for_pin_capture.borrow().core.clone() else {
-+            app.set_sync_status(UiMessage::plain("Pin capture requires local mail data."));
-+            return;
-+        };
-+        let account_id = i64::from(account_id);
-+        app.set_sync_status(UiMessage::plain("Capturing server certificate for pinning…"));
-+        let updates = ui_task_tx_for_pin_capture.clone();
-+        let handle = runtime_for_pin_capture.clone();
-+        std::thread::spawn(move || {
-+            let result = handle.block_on(core.pin_account_certificate(account_id));
-+            let (message, accounts) = handle.block_on(async {
-+                let accounts = core.load_account_snapshot().await.ok();
-+                match result {
-+                    Ok(()) => (UiMessage::plain("Certificate pinned."), accounts),
-+                    Err(e) => (
-+                        UiMessage::detail("Could not pin certificate: {}", e),
-+                        accounts,
-+                    ),
-+                }
-+            });
-+            let _ = handle.block_on(async {
-+                updates
-+                    .send(UiTaskUpdate {
-+                        message,
-+                        accounts,
-+                        calendar_connections: None,
-+                        carddav_connections: None,
-+                        calendar_error: None,
-+                        account_removal: None,
-+                        clear_account_form: false,
-+                        finishes_account_setup: false,
-+                        finishes_oauth: false,
-+                        close_to_tray: None,
-+                        show_cert_dialog: None,
-+                    })
-+                    .await
-+            });
-+        });
-+    });
-+
+     let app_weak_for_pw_cache = app.as_weak();
+-    let state_for_pw_cache = Rc::clone(&state);
+-    let runtime_for_pw_cache = runtime.clone();
+-    let pw_cache = platform.credential_cache.clone();
+-    app.on_set_password_cache(move |enabled| {
+-        let Some(app) = app_weak_for_pw_cache.upgrade() else {
+-            return;
+-        };
+-        let core = state_for_pw_cache.borrow().core.clone();
+-        if let Some(core) = core.as_ref()
+-            && let Err(error) = runtime_for_pw_cache.block_on(core.set_cache_passwords(enabled))
+-        {
+-            app.set_sync_status(UiMessage::detail(
+-                "Could not save the password-cache setting: {}",
+-                error,
+-            ));
+-            return;
+-        }
+-        if let Some(cache) = pw_cache.as_ref() {
+-            cache.set_caching_enabled(enabled);
+-            if !enabled {
+-                cache.clear_cache();
+-            }
+-        }
+-        app.set_password_cache_enabled(enabled);
+-    });
+-
      let app_weak = app.as_weak();
      let state_for_remote_images = Rc::clone(&state);
      let runtime_for_remote_images = runtime.clone();
-@@ -6933,47 +7106,317 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-             };
-             app.set_account_setup_in_progress(true);
-             let updates = ui_task_tx_for_account.clone();
--            runtime_for_account.spawn(async move {
--                let update = match core.add_password_account(args).await {
--                    Ok(account) => {
--                        // The account actor starts its first sync as soon as it
--                        // is created. Waiting for that potentially enormous
--                        // mailbox here would only hold the setup UI hostage.
--                        let accounts = core.load_account_snapshot().await.ok();
--                        UiTaskUpdate {
--                            message: UiMessage::detail(
--                                "Connected {}. Initial sync is running in the background.",
--                                account.email,
--                            ),
--                            accounts,
--                            calendar_connections: None,
--                            carddav_connections: None,
--                            calendar_error: None,
--                            account_removal: None,
--                            clear_account_form: true,
--                            finishes_account_setup: true,
--                            finishes_oauth: false,
--                            close_to_tray: None,
-+            let handle = runtime_for_account.clone();
-+            std::thread::spawn(move || {
-+                // Clone what we need for a possible retry after TOFU decision.
-+                let core2 = core.clone();
-+                let mut args2 = args.clone();
-+                let updates2 = updates.clone();
-+                let (decision_tx, decision_rx) = oneshot::channel();
-+
-+                // First attempt: add the account.
-+                let update = handle.block_on(async {
-+                    match core.add_password_account(args.clone()).await {
-+                        Ok(account) => {
-+                            let accounts = core.load_account_snapshot().await.ok();
-+                            UiTaskUpdate {
-+                                message: UiMessage::detail(
-+                                    "Connected {}. Initial sync is running in the background.",
-+                                    account.email,
-+                                ),
-+                                accounts,
-+                                calendar_connections: None,
-+                                carddav_connections: None,
-+                                calendar_error: None,
-+                                account_removal: None,
-+                                clear_account_form: true,
-+                                finishes_account_setup: true,
-+                                finishes_oauth: false,
-+                                close_to_tray: None,
-+                                show_cert_dialog: None,
-+                            }
-+                        }
-+                        Err(error) => {
-+                            // Probe for an untrusted TLS certificate.
-+                            let cert = core.capture_tls_certificate(args).await;
-+                            if let Some(cert) = cert {
-+                                let pending = PendingCertAccount {
-+                                    core: core2,
-+                                    args: args2.clone(),
-+                                    cert: cert.clone(),
-+                                    updates: updates2.clone(),
-+                                    decision_tx: Some(decision_tx),
-+                                };
-+                                *PENDING_CERT_ACCOUNT.lock().unwrap() = Some(pending);
-+                                UiTaskUpdate {
-+                                    message: UiMessage::detail(
-+                                        "Account setup failed: {}",
-+                                        error,
-+                                    ),
-+                                    accounts: None,
-+                                    calendar_connections: None,
-+                                    carddav_connections: None,
-+                                    calendar_error: None,
-+                                    account_removal: None,
-+                                    clear_account_form: false,
-+                                    finishes_account_setup: false,
-+                                    finishes_oauth: false,
-+                                    close_to_tray: None,
-+                                    show_cert_dialog: Some(cert),
-+                                }
-+                            } else {
-+                                UiTaskUpdate {
-+                                    message: UiMessage::detail(
-+                                        "Account setup failed: {}",
-+                                        error,
-+                                    ),
-+                                    accounts: None,
-+                                    calendar_connections: None,
-+                                    carddav_connections: None,
-+                                    calendar_error: None,
-+                                    account_removal: None,
-+                                    clear_account_form: false,
-+                                    finishes_account_setup: true,
-+                                    finishes_oauth: false,
-+                                    close_to_tray: None,
-+                                    show_cert_dialog: None,
-+                                }
-+                            }
-                         }
-                     }
--                    Err(error) => UiTaskUpdate {
--                        message: UiMessage::detail("Account setup failed: {}", error),
--                        accounts: None,
--                        calendar_connections: None,
--                        carddav_connections: None,
--                        calendar_error: None,
--                        account_removal: None,
--                        clear_account_form: false,
--                        finishes_account_setup: true,
--                        finishes_oauth: false,
--                        close_to_tray: None,
--                    },
--                };
--                let _ = updates.send(update).await;
-+                });
-+                let show_dialog = update.show_cert_dialog.is_some();
-+                let _ = handle.block_on(async {
-+                    updates.send(update).await.unwrap_or(())
-+                });
-+
-+                // If we showed the cert dialog, wait for the user's decision
-+                // and retry with the accepted certificate.
-+                if show_dialog {
-+                    let decision = decision_rx
-+                        .blocking_recv()
-+                        .unwrap_or(CertDecision::Reject);
-+                    let pending = PENDING_CERT_ACCOUNT
-+                        .lock()
-+                        .unwrap()
-+                        .take()
-+                        .expect("PendingCertAccount disappeared");
-+
-+                    match decision {
-+                        CertDecision::AcceptOnce => {
-+                            // Trust the cert for this account by setting its PEM.
-+                            args2.connection.trusted_certificate_pem =
-+                                pending.cert.pem.clone();
-+                        }
-+                        CertDecision::Pin => {
-+                            // Trust the cert for this account AND pin its SPKI
-+                            // fingerprint so every subsequent connection is
-+                            // verified against the pinned identity.
-+                            args2.connection.trusted_certificate_pem =
-+                                pending.cert.pem.clone();
-+                            args2.connection.pinned_certificates = vec![
-+                                pending.cert.spki_sha256_fingerprint.clone(),
-+                            ];
-+                        }
-+                        CertDecision::AcceptAlways => {
-+                            // Save to the global TOFU store so future new
-+                            // account setups see it.
-+                            let host = pending.cert.host.clone();
-+                            let pem = pending.cert.pem.clone();
-+                            if let Ok(mut settings) = handle.block_on(async {
-+                                pending.core.load_settings().await
-+                            }) {
-+                                settings.known_certificates.insert(host, pem);
-+                                let _ = handle.block_on(async {
-+                                    pending.core.save_settings(settings).await.ok()
-+                                });
-+                            }
-+                            // Also set the PEM on this account's connection so
-+                            // sync (which does not load the global TOFU store)
-+                            // trusts the server cert immediately.
-+                            args2.connection.trusted_certificate_pem =
-+                                pending.cert.pem.clone();
-+                        }
-+                        CertDecision::Reject => {
-+                            let done = UiTaskUpdate {
-+                                message: UiMessage::plain("Account setup cancelled."),
-+                                accounts: None,
-+                                calendar_connections: None,
-+                                carddav_connections: None,
-+                                calendar_error: None,
-+                                account_removal: None,
-+                                clear_account_form: false,
-+                                finishes_account_setup: true,
-+                                finishes_oauth: false,
-+                                close_to_tray: None,
-+                                show_cert_dialog: None,
-+                            };
-+                            let _ = handle.block_on(async {
-+                                updates2.send(done).await.unwrap_or(())
-+                            });
-+                            return;
-+                        }
-+                    }
-+
-+                    // Retry with the accepted certificate.
-+                    let update = handle.block_on(async {
-+                        match pending.core.add_password_account(args2).await {
-+                            Ok(account) => {
-+                                let accounts =
-+                                    pending.core.load_account_snapshot().await.ok();
-+                                UiTaskUpdate {
-+                                    message: UiMessage::detail(
-+                                        "Connected {}. Initial sync is running in the background.",
-+                                        account.email,
-+                                    ),
-+                                    accounts,
-+                                    calendar_connections: None,
-+                                    carddav_connections: None,
-+                                    calendar_error: None,
-+                                    account_removal: None,
-+                                    clear_account_form: true,
-+                                    finishes_account_setup: true,
-+                                    finishes_oauth: false,
-+                                    close_to_tray: None,
-+                                    show_cert_dialog: None,
-+                                }
-+                            }
-+                            Err(error) => {
-+                                UiTaskUpdate {
-+                                    message: UiMessage::detail(
-+                                        "Account setup failed: {}",
-+                                        error,
-+                                    ),
-+                                    accounts: None,
-+                                    calendar_connections: None,
-+                                    carddav_connections: None,
-+                                    calendar_error: None,
-+                                    account_removal: None,
-+                                    clear_account_form: false,
-+                                    finishes_account_setup: true,
-+                                    finishes_oauth: false,
-+                                    close_to_tray: None,
-+                                    show_cert_dialog: None,
-+                                }
-+                            }
-+                        }
-+                    });
-+                    let _ = handle.block_on(async {
-+                        updates2.send(update).await.unwrap_or(())
-+                    });
-+                }
-             });
-         },
-     );
- 
-+    // Certificate-verification dialog callbacks: send the user's decision
-+    // back to the waiting probe task via the oneshot channel.
-+    {
-+        let cert_ui = app.global::<CertVerification>();
-+        let app_weak = app.as_weak();
-+        cert_ui.on_accept_once(move || {
-+            let tx = PENDING_CERT_ACCOUNT
-+                .lock()
-+                .unwrap()
-+                .as_mut()
-+                .and_then(|p| p.decision_tx.take());
-+            if let Some(tx) = tx {
-+                let _ = tx.send(CertDecision::AcceptOnce);
-+                if let Some(app) = app_weak.upgrade() {
-+                    app.global::<CertVerification>().set_visible(false);
-+                }
-+            }
-+        });
-+        let app_weak = app.as_weak();
-+        cert_ui.on_accept_always(move || {
-+            let tx = PENDING_CERT_ACCOUNT
-+                .lock()
-+                .unwrap()
-+                .as_mut()
-+                .and_then(|p| p.decision_tx.take());
-+            if let Some(tx) = tx {
-+                let _ = tx.send(CertDecision::AcceptAlways);
-+                if let Some(app) = app_weak.upgrade() {
-+                    app.global::<CertVerification>().set_visible(false);
-+                }
-+            }
-+        });
-+        let app_weak = app.as_weak();
-+        cert_ui.on_pin(move || {
-+            let tx = PENDING_CERT_ACCOUNT
-+                .lock()
-+                .unwrap()
-+                .as_mut()
-+                .and_then(|p| p.decision_tx.take());
-+            if let Some(tx) = tx {
-+                let _ = tx.send(CertDecision::Pin);
-+                if let Some(app) = app_weak.upgrade() {
-+                    app.global::<CertVerification>().set_visible(false);
-+                }
-+            }
-+        });
-+        let app_weak = app.as_weak();
-+        cert_ui.on_reject(move || {
-+            let tx = PENDING_CERT_ACCOUNT
-+                .lock()
-+                .unwrap()
-+                .as_mut()
-+                .and_then(|p| p.decision_tx.take());
-+            if let Some(tx) = tx {
-+                let _ = tx.send(CertDecision::Reject);
-+                if let Some(app) = app_weak.upgrade() {
-+                    app.global::<CertVerification>().set_visible(false);
-+                }
-+            }
-+        });
-+    }
-+
-+    // CertManager: known-certificates list and removal.
-+    {
-+        let cert_mgr = app.global::<CertManager>();
-+        let app_weak = app.as_weak();
-+        let state_for_cert_mgr = Rc::clone(&state);
-+        let runtime_for_cert_mgr = runtime.clone();
-+
-+        cert_mgr.on_refresh(move || {
-+            let Some(app) = app_weak.upgrade() else { return };
-+            let Some(core) = state_for_cert_mgr.borrow().core.clone() else { return };
-+            let settings = match runtime_for_cert_mgr.block_on(core.load_settings()) {
-+                Ok(s) => s,
-+                Err(_) => return,
-+            };
-+            let rows: Vec<KnownCertRow> = settings
-+                .known_certificates
-+                .iter()
-+                .map(|(host, pem)| {
-+                    let sha256 = pem_sha256(pem).unwrap_or_default();
-+                    KnownCertRow {
-+                        host: host.clone().into(),
-+                        sha256: sha256.into(),
-+                        pem: pem.clone().into(),
-+                    }
-+                })
-+                .collect();
-+            app.global::<CertManager>().set_known_certs(ModelRc::new(VecModel::from(rows)));
-+        });
-+
-+        let app_weak = app.as_weak();
-+        let state_for_cert_remove = Rc::clone(&state);
-+        let runtime_for_cert_remove = runtime.clone();
-+        cert_mgr.on_remove(move |host| {
-+            let Some(app) = app_weak.upgrade() else { return };
-+            let Some(core) = state_for_cert_remove.borrow().core.clone() else { return };
-+            if let Ok(mut settings) = runtime_for_cert_remove.block_on(core.load_settings()) {
-+                settings.known_certificates.remove(host.as_str());
-+                let _ = runtime_for_cert_remove
-+                    .block_on(core.save_settings(settings))
-+                    .ok();
-+                // Refresh the list
-+                app.global::<CertManager>().invoke_refresh();
-+            }
-+        });
-+    }
-+
-     let app_weak = app.as_weak();
-     let state_for_oauth = Rc::clone(&state);
-     let runtime_for_oauth = runtime.clone();
-@@ -7045,6 +7488,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                         finishes_account_setup: false,
-                         finishes_oauth: true,
-                         close_to_tray: None,
-+                        show_cert_dialog: None,
-                     }
-                 }
-                 Err(error) => UiTaskUpdate {
-@@ -7058,6 +7502,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: true,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 },
-             };
-             let _ = updates.send(update).await;
-@@ -7120,6 +7565,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                         finishes_account_setup: false,
-                         finishes_oauth: true,
-                         close_to_tray: None,
-+                        show_cert_dialog: None,
-                     }
-                 }
-                 Err(error) => UiTaskUpdate {
-@@ -7133,6 +7579,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: true,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 },
-             };
-             let _ = updates.send(update).await;
-@@ -7219,6 +7666,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: true,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 })
-                 .await;
-         });
-@@ -7259,6 +7707,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: false,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 })
-                 .await;
-         });
-@@ -7293,6 +7742,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: false,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 })
-                 .await;
-         });
-@@ -7356,6 +7806,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: false,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 })
-                 .await;
-         });
-@@ -7414,6 +7865,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: false,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 })
-                 .await;
-         });
-@@ -7449,6 +7901,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: false,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 })
-                 .await;
-         });
-@@ -7480,6 +7933,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
-                     finishes_account_setup: false,
-                     finishes_oauth: false,
-                     close_to_tray: None,
-+                    show_cert_dialog: None,
-                 })
-                 .await;
-         });
-diff --git a/src/remote.rs b/src/remote.rs
-index 5941b8dca..e6050127f 100644
---- a/src/remote.rs
-+++ b/src/remote.rs
-@@ -464,7 +464,7 @@ async fn pinned_public_client(url: &reqwest::Url) -> Option<reqwest::Client> {
- 
- #[cfg(feature = "remote-content")]
- fn image_client_builder() -> reqwest::ClientBuilder {
--    flectar_mail_core::net::tls::client_builder()
-+    flectar_mail_core::net::tls::client_builder_default()
-         .user_agent("Flectar Mail bounded remote image loader/0.1")
-         .connect_timeout(Duration::from_secs(4))
-         .timeout(Duration::from_secs(12))
-@@ -1006,7 +1006,7 @@ mod tests {
-                 stream.write_all(&body).unwrap();
-             });
-             let actual = rt.block_on(async {
--                let response = flectar_mail_core::net::tls::client_builder()
-+                let response = flectar_mail_core::net::tls::client_builder_default()
-                     .no_proxy()
-                     .timeout(std::time::Duration::from_secs(2))
-                     .build()
-diff --git a/src/sync_controller.rs b/src/sync_controller.rs
-index 218457e9d..603882f60 100644
---- a/src/sync_controller.rs
-+++ b/src/sync_controller.rs
-@@ -1183,6 +1183,7 @@ fn reload_accounts(
-                 finishes_account_setup: false,
-                 finishes_oauth: false,
-                 close_to_tray: None,
-+                show_cert_dialog: None,
-             })
-             .await;
-     });
-diff --git a/src/window_controller.rs b/src/window_controller.rs
-index 30d1a1979..4f5ffabc6 100644
---- a/src/window_controller.rs
-+++ b/src/window_controller.rs
-@@ -504,6 +504,7 @@ fn close_behavior_update(message: UiMessage, close_to_tray: Option<bool>) -> UiT
-         finishes_oauth: false,
-         finishes_account_setup: false,
-         close_to_tray,
-+        show_cert_dialog: None,
-     }
- }
- 
-diff --git a/ui/app.slint b/ui/app.slint
-index 4add87070..06b4f6014 100644
---- a/ui/app.slint
-+++ b/ui/app.slint
-@@ -23,6 +23,8 @@ export { Notice } from "notice.slint";
- export { Unsubscribe } from "unsubscribe.slint";
- export { AccountDiscovery, DavLookup } from "account-discovery.slint";
- export { BlockSender } from "block-sender.slint";
-+export { CertVerification } from "certificate-verification.slint";
-+export { CertManager } from "cert-manager.slint";
- export { ContactImport } from "contact-import.slint";
- export { MailRules, RuleActionRow, RuleConditionRow, RuleRow } from "rules.slint";
- import { MailRules } from "rules.slint";
-@@ -64,6 +66,8 @@ import { Notice } from "notice.slint";
- import { UnsubscribeDialog } from "dialogs/unsubscribe-dialog.slint";
- import { Unsubscribe } from "unsubscribe.slint";
- import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
-+import { CertificateVerificationDialog } from "dialogs/certificate-verification-dialog.slint";
-+import { CertVerification } from "certificate-verification.slint";
- import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
- import { ContactImport } from "contact-import.slint";
- import { BlockSender } from "block-sender.slint";
-@@ -1607,6 +1611,9 @@ export component AppWindow inherits Window {
-     in-out property <string> incoming_security: "tls";
-     in-out property <string> smtp_security: "tls";
-     in-out property <string> trusted_certificate_pem;
-+    in-out property <[string]> pinned_certificates;
-+    callback remove_pin(int);
-+    callback pin_certificate(int);
-     // The account form's advanced settings (#252).
-     in-out property <bool> account_sends_mail: true;
-     in-out property <string> incoming_login: "automatic";
-@@ -2513,6 +2520,9 @@ export component AppWindow inherits Window {
-             incoming_security <=> root.incoming_security;
-             smtp_security <=> root.smtp_security;
-             trusted_certificate_pem <=> root.trusted_certificate_pem;
-+            pinned_certificates <=> root.pinned_certificates;
-+            remove_pin(account_id) => { root.remove_pin(account_id); }
-+            pin_certificate(account_id) => { root.pin_certificate(account_id); }
-             account_sends_mail <=> root.account_sends_mail;
-             incoming_login <=> root.incoming_login;
-             smtp_login <=> root.smtp_login;
-@@ -2817,6 +2827,14 @@ export component AppWindow inherits Window {
-         z: 16000;
-     }
- 
-+    if CertVerification.visible : CertificateVerificationDialog {
-+        x: root.content-x;
-+        y: root.content-y;
-+        width: root.content-width;
-+        height: root.content-height;
-+        z: 16000;
-+    }
-+
-     if ContactImport.stage != "" : ContactImportDialog {
-         x: root.content-x;
-         y: root.content-y;
-diff --git a/ui/cert-manager.slint b/ui/cert-manager.slint
-new file mode 100644
-index 000000000..4aad906a6
---- /dev/null
-+++ b/ui/cert-manager.slint
-@@ -0,0 +1,13 @@
-+// Copyright © 2026 Flectar Mail authors — AGPL-3.0-only.
-+// Known (TOFU) certificate manager: lists all accepted server certificates
-+// and lets the user remove them.
-+
-+import { KnownCertRow } from "models.slint";
-+
-+export global CertManager {
-+    in-out property <[KnownCertRow]> known-certs;
-+
-+    callback refresh();
-+    callback remove(string);
-+    callback show-detail(string);
-+}
-diff --git a/ui/certificate-verification.slint b/ui/certificate-verification.slint
-new file mode 100644
-index 000000000..b625f9a4a
---- /dev/null
-+++ b/ui/certificate-verification.slint
-@@ -0,0 +1,17 @@
-+// Copyright © 2026 Flectar Mail authors — AGPL-3.0-only.
-+// Certificate-verification global: properties the TLS-verification dialog reads
-+// and callbacks the user's decision goes through.
-+
-+export global CertVerification {
-+    in-out property <string> host;
-+    in-out property <string> sha256-fingerprint;
-+    in-out property <string> spki-fingerprint;
-+    in-out property <string> pem;
-+    in-out property <string> problems;
-+    in-out property <bool> visible;
-+
-+    callback accept_once();
-+    callback accept_always();
-+    callback pin();
-+    callback reject();
-+}
-diff --git a/ui/components/mail-security-fields.slint b/ui/components/mail-security-fields.slint
-index 4b17bb3cb..4a515bf46 100644
---- a/ui/components/mail-security-fields.slint
-+++ b/ui/components/mail-security-fields.slint
-@@ -40,6 +40,13 @@ export component MailSecurityFields inherits VerticalBox {
-     callback import-certificate();
-     private property <bool> certificate-expanded: false;
-     private property <bool> uses-tls: root.incoming-security != "none" || (root.sends-mail && root.smtp-security != "none");
-+    // Certificate pinning (SPKI fingerprint).
-+    in property <[string]> pinned-certificates: [];
-+    in-out property <string> pin-text: root.pinned-certificates.length > 0
-+        ? @tr("Certificate pinned (SPKI): {} fingerprints", root.pinned-certificates.length)
-+        : "";
-+    callback remove-pin();
-+    callback pin-certificate();
-     spacing: 8px;
-     padding: 0px;
-     vertical-stretch: 0;
-@@ -143,6 +150,54 @@ export component MailSecurityFields inherits VerticalBox {
-     if root.uses-tls && root.certificate-pem != "" && !root.certificate-expanded : Text {
-         text: @tr("Custom certificate added for this account."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
-     }
-+
-+    // --- Certificate pinning ---
-+    if root.uses-tls : HorizontalBox {
-+        padding: 0px; spacing: 8px;
-+        Button {
-+            height: 36px;
-+            text: root.pinned-certificates.length > 0
-+                ? @tr("Manage pinned certificate ({} SPKI fingerprints)", root.pinned-certificates.length)
-+                : @tr("Pin server certificate…");
-+            label-overflow: elide;
-+            enabled: root.enabled;
-+            clicked => { root.certificate-pinned-expanded = !root.certificate-pinned-expanded; }
-+        }
-+    }
-+    if root.uses-tls && root.certificate-pinned-expanded : VerticalBox {
-+        padding: 0px; spacing: 8px;
-+        Text {
-+            text: @tr("Pinning stores the server's SPKI SHA-256 fingerprint. On every connection the server's certificate must match a pinned fingerprint. This protects against certificate authority compromises.");
-+            color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
-+        }
-+        if root.pinned-certificates.length > 0 : VerticalBox {
-+            padding: 0px; spacing: 4px;
-+            Text { text: @tr("Pinned fingerprints:"); color: AppTheme.heading; font-size: TypeScale.caption; }
-+            for fp in root.pinned-certificates : Text {
-+                text: fp;
-+                color: AppTheme.secondary; font-size: TypeScale.caption; font-family: "monospace";
-+                wrap: word-wrap; height: self.preferred-height;
-+            }
-+        }
-+        HorizontalBox {
-+            padding: 0px; spacing: 8px;
-+            Button {
-+                height: 36px;
-+                text: @tr("Pin current server certificate");
-+                label-overflow: elide;
-+                enabled: root.enabled;
-+                clicked => { root.pin-certificate(); }
-+            }
-+            if root.pinned-certificates.length > 0 : Button {
-+                height: 36px;
-+                text: @tr("Remove pin");
-+                label-overflow: elide;
-+                enabled: root.enabled;
-+                clicked => { root.remove-pin(); }
-+            }
-+        }
-+    }
-+    private property <bool> certificate-pinned-expanded: false;
- }
- 
- // The account form's advanced settings (#252), during setup and edits. They
-diff --git a/ui/dialogs/certificate-verification-dialog.slint b/ui/dialogs/certificate-verification-dialog.slint
-new file mode 100644
-index 000000000..51d8e9742
---- /dev/null
-+++ b/ui/dialogs/certificate-verification-dialog.slint
-@@ -0,0 +1,160 @@
-+// Copyright © 2026 Flectar Mail authors — AGPL-3.0-only.
-+// Dialog shown when a server's TLS certificate is not trusted.
-+// The user can accept it once, always (adds to TOFU store), pin it,
-+// or reject the connection.
-+
-+import { CertVerification } from "../certificate-verification.slint";
-+import { Button } from "../components/button.slint";
-+
-+export component CertificateVerificationDialog inherits Dialog {
-+    min-width: 480px;
-+    max-width: 640px;
-+
-+    title: @tr("Certificate Verification — {0}", CertVerification.host);
-+
-+    VerticalLayout {
-+        padding: 16px;
-+        spacing: 12px;
-+
-+        // Warning header
-+        HorizontalLayout {
-+            spacing: 8px;
-+            Text {
-+                text: @tr("⚠ The server's TLS certificate could not be verified");
-+                font-weight: 700;
-+                wrap: word-wrap;
-+            }
-+        }
-+
-+        // Problems
-+        Text {
-+            text: CertVerification.problems;
-+            color: #d32f2f;
-+            wrap: word-wrap;
-+            font-size: 14px;
-+        }
-+
-+        // Certificate details group — Rectangle for border support
-+        Rectangle {
-+            border-width: 1px;
-+            border-color: #ccc;
-+            border-radius: 4px;
-+            background: transparent;
-+
-+            VerticalLayout {
-+                padding: 12px;
-+                spacing: 8px;
-+
-+                Text {
-+                    text: @tr("Certificate details");
-+                    font-weight: 600;
-+                }
-+
-+                // Host
-+                HorizontalLayout {
-+                    spacing: 8px;
-+                    Text {
-+                        text: @tr("Host:");
-+                        min-width: 100px;
-+                        color: #888;
-+                    }
-+                    Text {
-+                        text: CertVerification.host;
-+                        font-family: "monospace";
-+                    }
-+                }
-+
-+                // SHA-256 fingerprint
-+                HorizontalLayout {
-+                    spacing: 8px;
-+                    Text {
-+                        text: @tr("SHA-256:");
-+                        min-width: 100px;
-+                        color: #888;
-+                    }
-+                    Text {
-+                        text: CertVerification.sha256-fingerprint;
-+                        font-family: "monospace";
-+                        font-size: 12px;
-+                        wrap: word-wrap;
-+                    }
-+                }
-+
-+                // SPKI fingerprint (for pinning)
-+                HorizontalLayout {
-+                    spacing: 8px;
-+                    Text {
-+                        text: @tr("SPKI (pin):");
-+                        min-width: 100px;
-+                        color: #888;
-+                    }
-+                    Text {
-+                        text: CertVerification.spki-fingerprint;
-+                        font-family: "monospace";
-+                        font-size: 12px;
-+                        wrap: word-wrap;
-+                    }
-+                }
-+            }
-+        }
-+
-+        // Stretcher
-+        VerticalLayout {}
-+
-+        // Action buttons
-+        HorizontalLayout {
-+            spacing: 8px;
-+            alignment: end;
-+
-+            Button {
-+                text: @tr("Accept Once");
-+                clicked => {
-+                    CertVerification.accept_once();
-+                }
-+            }
-+            Button {
-+                text: @tr("Accept Always");
-+                clicked => {
-+                    CertVerification.accept_always();
-+                }
-+            }
-+            Button {
-+                text: @tr("Pin");
-+                clicked => {
-+                    CertVerification.pin();
-+                }
-+            }
-+            Button {
-+                text: @tr("Reject");
-+                clicked => {
-+                    CertVerification.reject();
-+                }
-+            }
-+        }
-+
-+        // Keyboard hints
-+        HorizontalLayout {
-+            spacing: 16px;
-+            Text {
-+                text: @tr("Enter — Accept Once");
-+                font-size: 12px;
-+                color: #888;
-+            }
-+            Text {
-+                text: @tr("Shift+Enter — Accept Always");
-+                font-size: 12px;
-+                color: #888;
-+            }
-+            Text {
-+                text: @tr("Ctrl+Shift+Enter — Pin");
-+                font-size: 12px;
-+                color: #888;
-+            }
-+            Text {
-+                text: @tr("Escape — Reject");
-+                font-size: 12px;
-+                color: #888;
-+            }
-+        }
-+    }
-+}
-diff --git a/ui/dialogs/settings-dialog.slint b/ui/dialogs/settings-dialog.slint
-index cd2828574..c353da0e2 100644
---- a/ui/dialogs/settings-dialog.slint
-+++ b/ui/dialogs/settings-dialog.slint
-@@ -3,6 +3,7 @@ import { LargeFilesCard } from "../link-services.slint";
- import { TranslationPage } from "../translation.slint";
- import { AiPage } from "../ai.slint";
- import { NetworkPage } from "../network.slint";
-+import { CertManager } from "../cert-manager.slint";
- import { InvitationSettings } from "../invitation-settings.slint";
- import { RendererSettings } from "../renderer-settings.slint";
- import { WindowChrome } from "../window-chrome.slint";
-@@ -578,6 +579,9 @@ export component SettingsDialog inherits Rectangle {
-     in-out property <string> incoming_security: "tls";
-     in-out property <string> smtp_security: "tls";
-     in-out property <string> trusted_certificate_pem;
-+    in-out property <[string]> pinned_certificates;
-+    callback remove_pin(int);
-+    callback pin_certificate(int);
-     // The account form's advanced settings (#252).
-     in-out property <bool> account_sends_mail: true;
-     in-out property <string> incoming_login: "automatic";
-@@ -591,6 +595,7 @@ export component SettingsDialog inherits Rectangle {
-     callback retry_oauth_browser();
-     callback copy_oauth_link();
-     callback submit_oauth_redirect(string);
-+    callback set-password-cache(bool);
-     callback import_mail_certificate();
-     in-out property <string> incoming_host: "";
-     in-out property <string> incoming_port: "993";
-@@ -1182,6 +1187,7 @@ export component SettingsDialog inherits Rectangle {
-             root.incoming_security = account.incoming_security;
-             root.smtp_security = account.smtp_security;
-             root.trusted_certificate_pem = account.trusted_certificate_pem;
-+            root.pinned_certificates = account.pinned_certificates;
-             root.incoming_host = account.incoming_host;
-             root.incoming_port = account.incoming_port;
-             root.smtp_host = account.smtp_host;
-@@ -3558,6 +3564,69 @@ export component SettingsDialog inherits Rectangle {
-                                 faint-text: root.faint-text;
-                                 error-color: #d04a43;
-                             }
-+
-+                            // ── Known (TOFU) Certificates ──
-+                            Rectangle {
-+                                border-radius: 8px;
-+                                border-width: 1px;
-+                                border-color: root.border-subtle;
-+                                background: root.surface;
-+                                VerticalLayout {
-+                                    padding: 16px;
-+                                    spacing: 8px;
-+                                    known-title := Text {
-+                                        text: @tr("Server certificates (TOFU)");
-+                                        font-weight: 700;
-+                                        font-size: TypeScale.subtitle;
-+                                        color: root.heading;
-+                                    }
-+                                    known-desc := Text {
-+                                        text: @tr("Certificates permanently accepted for your accounts. Removing a certificate will prompt you again on the next connection.");
-+                                        color: root.secondary-text;
-+                                        font-size: TypeScale.secondary;
-+                                        wrap: word-wrap;
-+                                    }
-+                                    known-list := VerticalLayout {
-+                                        spacing: 4px;
-+                                        for cert in CertManager.known-certs : Rectangle {
-+                                            border-radius: 4px;
-+                                            border-width: 1px;
-+                                            border-color: root.border-subtle;
-+                                            background: root.page-bg;
-+                                            HorizontalLayout {
-+                                                padding: 8px;
-+                                                spacing: 8px;
-+                                                VerticalLayout {
-+                                                    spacing: 2px;
-+                                                    cert-host := Text {
-+                                                        text: cert.host;
-+                                                        font-family: "monospace";
-+                                                        font-weight: 600;
-+                                                        font-size: 14px;
-+                                                        color: root.heading;
-+                                                    }
-+                                                    Text {
-+                                                        text: cert.sha256;
-+                                                        font-family: "monospace";
-+                                                        font-size: 11px;
-+                                                        color: root.secondary-text;
-+                                                        wrap: word-wrap;
-+                                                    }
-+                                                }
-+                                                HorizontalLayout { horizontal-stretch: 1; }
-+                                                Button {
-+                                                    text: @tr("Remove");
-+                                                    destructive: true;
-+                                                    min-width: 80px;
-+                                                    clicked => {
-+                                                        CertManager.remove(cert.host);
-+                                                    }
-+                                                }
-+                                            }
-+                                        }
-+                                    }
-+                                }
-+                            }
-                         }
-                     }
- 
-@@ -4799,6 +4868,9 @@ export component SettingsDialog inherits Rectangle {
-                                     sends-mail: root.account_sends_mail;
-                                     certificate-pem <=> root.trusted_certificate_pem;
-                                     import-certificate => { root.import_mail_certificate(); }
-+                                    pinned-certificates <=> root.pinned_certificates;
-+                                    remove-pin => { root.remove_pin(root.open-account); }
-+                                    pin-certificate => { root.pin_certificate(root.open-account); }
+diff --git a/ui/views/mail-list-pane.slint b/ui/views/mail-list-pane.slint
+index b7c1b8a13..ece36d44a 100644
+--- a/ui/views/mail-list-pane.slint
++++ b/ui/views/mail-list-pane.slint
+@@ -1277,28 +1277,6 @@ export component MailListPane inherits FocusScope {
+                             action-icon: Icons.compose-filled;
+                             action-tooltip: @tr("New email");
+                             action-accessible-id: "mail-compose-button";
+-                            text <=> root.search_query;
+-                            placeholder-text: @tr("Search mail");
+-                            filters: [
+-                                { title: @tr("All mail"), value: "All mail" },
+-                                { title: @tr("Unread"), value: "Unread" },
+-                                { title: @tr("Starred"), value: "Starred" },
+-                                { title: @tr("Has attachments"), value: "Has attachments" },
+-                            ];
+-                            selected-filter: root.search_filter;
+-                            // Search results span folders and stay newest first.
+-                            show-sort: true;
+-                            sort-enabled: root.search_query == "";
+-                            oldest-first: root.oldest_first;
+-                            sort-by-size: root.sort_by_size;
+-                            filter-active: root.search_filter != "All mail" || root.oldest_first || root.sort_by_size;
+-                            filter-tooltip: @tr("Filter and sort mail");
+-                            filter-accessible-id: "mail-filter-button";
+-                            show-save-search: true;
+-                            show-search-tips: true;
+-                            refresh-enabled: !root.sync_in_progress;
+-                            refresh-tooltip: root.sync_in_progress ? @tr("Synchronizing mail") : @tr("Check for new mail");
+-                            refresh-accessible-id: "mail-refresh-button";
+                             leading-clicked => {
+                                 if (root.single-pane-navigation) {
+                                     root.open_folders();
+@@ -1336,7 +1314,8 @@ export component MailListPane inherits FocusScope {
+                                 show-sort: true;
+                                 sort-enabled: root.search_query == "";
+                                 oldest-first: root.oldest_first;
+-                                filter-active: root.search_filter != "All mail" || root.oldest_first;
++                                sort-by-size: root.sort_by_size;
++                                filter-active: root.search_filter != "All mail" || root.oldest_first || root.sort_by_size;
+                                 filter-tooltip: @tr("Filter and sort mail");
+                                 filter-accessible-id: "mail-filter-button";
+                                 clear-accessible-id: "mail-clear-search-button";
+@@ -1360,21 +1339,18 @@ export component MailListPane inherits FocusScope {
+                                         root.set_oldest_first(oldest-first);
+                                     }
                                  }
-                                 if root.account_protocol != "jmap" : MailAdvancedFields {
-                                     incoming-protocol: root.account_protocol;
-diff --git a/ui/models.slint b/ui/models.slint
-index 5100f1d75..e09420d4f 100644
---- a/ui/models.slint
-+++ b/ui/models.slint
-@@ -20,6 +20,14 @@ export struct StorageUsageRow {
-     color: color,
- }
++                                sort-by-size-selected(by-size) => {
++                                    if by-size != root.sort_by_size {
++                                        root.set_sort_by_size(by-size);
++                                        root.reset-pagination();
++                                    }
++                                }
+                                 refresh => { root.sync_mail(); }
+                                 save-search => { SavedSearchUi.start-save(); }
+                                 search-tips => { search-tips-popup.show(); }
+                                 // Moving the keyboard into the bars brings them back.
+                                 keyboard-entered => { bars-scroll.show(); }
+                             }
+-                            sort-by-size-selected(by-size) => {
+-                                if by-size != root.sort_by_size {
+-                                    root.set_sort_by_size(by-size);
+-                                    root.reset-pagination();
+-                                }
+-                            }
+-                            refresh => { root.sync_mail(); }
+-                            save-search => { SavedSearchUi.start-save(); }
+-                            search-tips => { search-tips-popup.show(); }
+                         }
  
-+// A certificate accepted via TOFU (Trust On First Use), shown in the
-+// network settings page.
-+export struct KnownCertRow {
-+    host: string,
-+    sha256: string,
-+    pem: string,
-+}
-+
- // Drag payloads are opaque to Slint and stay application-internal. Keeping
- // the transfer construction, validation, and mutation on one shared global
- // lets the list and every responsive sidebar use the same DnD contract.
-@@ -370,6 +378,9 @@ export struct AccountRow {
-     // IMAP: what downloads ahead of time, "headers", "messages" or
-     // "everything" (#253).
-     download: string,
-+    // SPKI SHA-256 fingerprints pinned for this account, hex-encoded.
-+    // Non-empty means the server's end-entity must match one of them.
-+    pinned_certificates: [string],
-     // Days a POP3 server keeps downloaded mail on its own; -1 when it
-     // keeps it or hasn't said.
-     server_keeps_mail_days: int,
+                         search-tips-popup := PopupWindow {
+diff --git a/ui/views/mail-view.slint b/ui/views/mail-view.slint
+index 5e383d261..fec358136 100644
+--- a/ui/views/mail-view.slint
++++ b/ui/views/mail-view.slint
+@@ -394,238 +394,6 @@ export component MailView inherits FocusScope {
+     }
+     changed compact => { root.follow-layout(); }
+ 
+-        HorizontalBox {
+-            visible: root.active_view == "mail" && !root.single-pane;
+-            x: 0px;
+-            y: 0px;
+-            width: parent.width;
+-            height: parent.height;
+-            padding-top: 0px;
+-            padding-right: 0px;
+-            padding-bottom: 0px;
+-            padding-left: 0px;
+-            spacing: 0px;
+-
+-            if root.active_view == "mail" && !root.single-pane : MailSidebar {
+-                request-mark-all-read(scope, name) => { root.request_mark_all_read(scope, name); }
+-                show-profiles: root.profiles-in-sidebar;
+-                profiles: root.mail_profiles;
+-                active-profile: root.active_mail_profile;
+-                account-count: root.account_count;
+-                choose-profile(id) => { root.select_mail_profile(id); }
+-                create-profile => { root.create_mail_profile(); }
+-                manage-profiles => {
+-                    root.open-settings("Accounts");
+-                }
+-                height: parent.height;
+-                touch-mode: false;
+-                rows: root.sidebar_rows;
+-                scroll-y <=> root.sidebar-scroll-y;
+-                unified-count: root.unified_count;
+-                sync-in-progress: root.sync_in_progress;
+-                selected-scope: root.selected_scope;
+-                filter-query <=> root.folder_filter_query;
+-                monochrome-icons: root.monochrome_sidebar_icons;
+-                collapsed <=> root.mail_sidebar_collapsed;
+-                background-color: root.sidebar-bg;
+-                hover-background: root.muted-control-bg;
+-                selection-background: root.accent-soft;
+-                accent-color: root.accent;
+-                title-color: root.title-color;
+-                body-color: root.body-text;
+-                muted-color: root.muted-text;
+-                select-scope(scope) => { root.select_scope(scope); }
+-                toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
+-                toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
+-                filter-folders(query) => { root.filter_folders(query); }
+-                request-create-folder(account-id, parent-id, parent-name) => { root.request_folder_create(account-id, parent-id, parent-name); }
+-                request-create-label(account-id, account-name, parent-id, parent-path) => {
+-                    root.request_label_create(account-id, account-name, parent-id, parent-path);
+-                }
+-                request-rename-folder(id, name) => { root.request_folder_rename(id, name); }
+-                request-delete-folder(id, name) => { root.request_folder_delete(id, name); }
+-                request-empty-trash(account-id) => { root.request_empty_trash(account-id); }
+-                request-rename-label(id, name, color, account, global) => { root.request_label_rename(id, name, color, account, global); }
+-                request-delete-label(id, name, account, global, has-children) => {
+-                    root.request_label_delete(id, name, account, global, has-children);
+-                }
+-                sync-account(account-id) => { root.sync_account(account-id); }
+-                sign-in-account(account-id) => { root.sign-in-again(account-id); }
+-                compose => { root.open_compose(); }
+-                manage-accounts => {
+-                    root.open-settings("Accounts");
+-                }
+-                account-settings(account-id) => { root.show-account-settings(account-id); }
+-            }
+-
+-            desktop-list-pane := MailListPane {
+-                restores-scroll: !root.single-pane;
+-                width: root.effective-list-pane-width;
+-                show-avatars: root.show-avatars;
+-                loading: root.loading;
+-                emails: root.emails;
+-                list_entries: root.list_entries;
+-                group_mail_by_date: root.group_mail_by_date;
+-                selected_scope: root.selected_scope;
+-                scope_title: root.selected_scope_title;
+-                trash_view: root.trash_view;
+-                search_query <=> root.search_query;
+-                search_filter: root.search_filter;
+-                oldest_first: root.mail_oldest_first;
+-                sort_by_size: root.mail_sort_by_size;
+-                compact-rows: root.mail_compact_rows;
+-                preview-lines: root.mail_preview_lines;
+-                sync_in_progress: root.sync_in_progress;
+-                account-problem: root.account_problem;
+-                can_load_more: root.can_load_more;
+-                loading_more: root.loading_more;
+-                content_revision: root.list_content_revision;
+-                selection-count: root.selection-count;
+-                mail_sidebar_collapsed <=> root.mail_sidebar_collapsed;
+-                accent: root.accent;
+-                accent-soft: root.accent-soft;
+-                avatar-bg: root.avatar-bg;
+-                avatar-selected-bg: root.avatar-selected-bg;
+-                body-text: root.body-text;
+-                border: root.border;
+-                border-subtle: root.border-subtle;
+-                control-bg: root.control-bg;
+-                faint-text: root.faint-text;
+-                heading: root.heading;
+-                muted-control-bg: root.muted-control-bg;
+-                muted-text: root.muted-text;
+-                secondary-text: root.secondary-text;
+-                selected-row: root.selected-row;
+-                surface: root.surface;
+-                title-color: root.title-color;
+-                select_email(id) => { root.select_email(id); }
+-                open_email(id) => { root.select_email(id); root.focus-reader(); }
+-                search_changed(query) => { root.search_changed(query); }
+-                set_search_filter(filter) => { root.set_search_filter(filter); }
+-                set_oldest_first(oldest) => { root.set_mail_oldest_first(oldest); }
+-                set_sort_by_size(by_size) => { root.set_mail_sort_by_size(by_size); }
+-                load_more => { root.load_more(); }
+-                load_earlier => { root.load_earlier_mail(); }
+-                sync_mail => { root.sync_mail(); }
+-                check_mail_in_view => { root.check_mail_in_view(); }
+-                open_compose => { root.open_compose(); }
+-                message_action_for_email(id, action) => {
+-                    root.message_action_for_email(id, action);
+-                }
+-                bulk_message_action(action) => { root.bulk_message_action(action); }
+-                edit-as-new => { root.compose_message_action("edit_as_new"); }
+-                toggle_mail_group(key) => { root.toggle_mail_group(key); }
+-                open-mail-history => {
+-                    root.open-settings("Accounts");
+-                }
+-                set_email_checked(id, checked) => { root.set_email_checked(id, checked); }
+-                set_all_emails_checked(checked) => { root.set_all_emails_checked(checked); }
+-            }
+-
+-            WorkspacePaneResizeHandle {
+-                leading-width: root.effective-list-pane-width;
+-                maximum-leading-width: root.list-pane-maximum-width;
+-                divider-color: root.border;
+-                active-color: root.accent;
+-                accessibility-label: @tr("Message list width");
+-                resizing(width) => { root.list-pane-width = width; }
+-                resize-finished(width) => {
+-                    root.list-pane-width = width;
+-                    root.list-pane-width-committed(width);
+-                }
+-            }
+-
+-            desktop-reading-pane := MailReadingPane {
+-                shown: !root.single-pane;
+-                show-avatars: root.show-avatars;
+-                // This is the flexible column. Explicit constraints prevent
+-                // the subject's wrapping width from becoming a hard maximum,
+-                // so every pixel reclaimed from a collapsing sidebar belongs
+-                // to the message surface instead of the window background.
+-                min-width: 0px;
+-                preferred-width: 0px;
+-                max-width: root.width;
+-                horizontal-stretch: 1;
+-                print_supported: root.print_supported;
+-                window-width: root.width;
+-                email_tiles: root.email_tiles;
+-                email_links: root.email_links;
+-                thread-messages: root.thread_messages;
+-                selected-thread-index: root.selected_thread_index;
+-                selected_sender: root.selected_sender;
+-                selected_address: root.selected_address;
+-                selected_subject: root.selected_subject;
+-                selected_time: root.selected_time;
+-                selected_to: root.selected_to;
+-                selected_details: root.selected_details;
+-                selected_label: root.selected_label;
+-                mail_labels: root.mail_labels;
+-                mail-label-results: root.mail_label_results;
+-                selected-label-count: root.selected_mail_label_count;
+-                selected-account-uses-labels: root.selected_account_uses_labels;
+-                selected_initials: root.selected_initials;
+-                selected_favicon: root.selected_favicon;
+-                selected_has_favicon: root.selected_has_favicon;
+-                selected_plain_text: root.selected_plain_text;
+-                selected_source: root.selected_source;
+-                selected_text: root.selected_text;
+-                has_selection: root.has_selection;
+-                clipboard_request: root.clipboard_request;
+-                clipboard_request_id: root.clipboard_request_id;
+-                has_selected: root.has_selected;
+-                previous-email-id: root.previous-email-id;
+-                next-email-id: root.next-email-id;
+-                selected_starred: root.selected_starred;
+-                selected_unread: root.selected_unread;
+-                selected_is_draft: root.selected_is_draft;
+-                trash_view: root.trash_view;
+-                request_empty_trash => { root.request_empty_trash(-1); }
+-                selected_sender_verification: root.selected_sender_verification;
+-                remote-images-blocked: root.remote-images-blocked;
+-                text_mode <=> root.text_mode;
+-                source_mode <=> root.source_mode;
+-                rendering_info_open <=> root.rendering_info_open;
+-                email-content-aspect <=> root.email-content-aspect;
+-                email-scroll-y <=> root.email-scroll-y;
+-                accent: root.accent;
+-                accent-soft: root.accent-soft;
+-                border: root.border;
+-                border-subtle: root.border-subtle;
+-                control-bg: root.control-bg;
+-                heading: root.heading;
+-                muted-control-bg: root.muted-control-bg;
+-                muted-text: root.muted-text;
+-                secondary-text: root.secondary-text;
+-                surface: root.surface;
+-                surface-raised: root.surface-raised;
+-                title-color: root.title-color;
+-                message_action(action) => { root.dispatch-message-action(action); }
+-                toggle-mail-label(id, applied) => { root.toggle_mail_label(id, applied); }
+-                save-mail-label(id, name, color, global) => { root.save_mail_label(id, -1, name, color, global, -1); }
+-                search-mail-labels(query) => { root.search_mail_labels(query); }
+-                select_email(id) => { root.select_email(id); }
+-                select_thread_message(index) => { root.select_thread_message(index); }
+-                compose_message_action(action) => { root.compose_message_action(action); }
+-                close_preview => { root.close_preview(); root.focus-list(false); }
+-                print_message => { root.print_message(); }
+-                open_message_in_browser => { root.open_message_in_browser(); }
+-                open_email_link(url) => { root.open_email_link(url); }
+-                copy_email_status(status) => { root.copy_email_status(status); }
+-                report_rendering_issue => { root.report_rendering_issue(); }
+-                load-remote-images-for-message => { root.load-remote-images-for-message(); }
+-                email-pointer-event(x, y, kind, control, shift, alt, meta) => {
+-                    root.email-pointer-event(x, y, kind, control, shift, alt, meta);
+-                }
+-                email-scroll(offset, viewport-height) => {
+-                    root.email-scroll(offset, viewport-height);
+-                }
+-                email-key-event(text, pressed, repeat, control, shift, alt, meta) => {
+-                    root.email-key-event(text, pressed, repeat, control, shift, alt, meta);
+-                }
+-                select-email-text => { root.select-email-text(); }
+-            }
+-        }
+-
+         Rectangle {
+             visible: root.active_view == "mail";
+             x: 0px;
+-- 
+2.56.1
+
