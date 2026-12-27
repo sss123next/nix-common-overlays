@@ -1,13 +1,26 @@
-diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/model.ts
-index 4ddc388..62b927c 100644
---- a/packages/app/src/composer/model.ts
-+++ b/packages/app/src/composer/model.ts
-@@ -639,7 +639,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
-       id: "prompt.stop",
-       title: language.t("command.prompt.stop"),
-       category: language.t("command.category.session"),
--      keybind: "escape,ctrl+g",
-+      keybind: "ctrl+g",
-       editable: true,
-       target: editorElement,
-       disabled: !adapter.working() && !submitView().held,
+diff --git a/packages/desktop/crates/opencode-ui/src/keymap/base.rs b/packages/desktop/crates/opencode-ui/src/keymap/base.rs
+index 07b05647..354a01ac 100644
+--- a/packages/desktop/crates/opencode-ui/src/keymap/base.rs
++++ b/packages/desktop/crates/opencode-ui/src/keymap/base.rs
+@@ -179,7 +179,7 @@ static TABLE: LazyLock<[Keybind; 17]> = LazyLock::new(|| {
+         // ⌃↩ also moves on, on macOS.
+         Keybind::new("mod+enter, ctrl+enter, mod+shift+enter, ctrl+shift+enter"),
+         // Emacs-style ⌃G on macOS only: off macOS Ctrl+G is Find next (`mod+g`).
+-        Keybind::new("escape, ctrl+g").on(Windows, "escape").on(Linux, "escape"),
++        Keybind::new("ctrl+g").on(Windows, "ctrl+g").on(Linux, "ctrl+g"),
+         // Emacs-style rows on macOS only: off macOS Ctrl+N and Ctrl+P are the app's New session
+         // and Open file, which Desktop's window-wide keymap takes before a popover sees them.
+         Keybind::new("ctrl+n, ctrl+shift+n").on(Windows, "none").on(Linux, "none"),
+diff --git a/packages/tui/src/config/keybind.ts b/packages/tui/src/config/keybind.ts
+index f266beba..9adfaf76 100644
+--- a/packages/tui/src/config/keybind.ts
++++ b/packages/tui/src/config/keybind.ts
+@@ -127,7 +127,7 @@ export const Definitions = {
+   // Retain shipped configuration names; session sharing was removed.
+   "session.share": keybind("none", "Deprecated: session sharing was removed"),
+   "session.unshare": keybind("none", "Deprecated: session sharing was removed"),
+-  "session.interrupt": keybind("escape", "Interrupt current session"),
++  "session.interrupt": keybind("ctrl+g", "Interrupt current session"),
+   "session.background": keybind("ctrl+b", "Background blocking session tools"),
+   "session.compact": keybind("<leader>c", "Compact the session"),
+   "session.aside": keybind("none", "Ask a side question"),

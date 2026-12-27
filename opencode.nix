@@ -832,8 +832,9 @@ self: super: let
     patches = [
       ./patches/opencode-retry-attempts.patch
       ./patches/session-scoped-permissions.patch
-      # Web GUI: stop generation on Ctrl+G only. Bare Escape still closes popovers and
-      # cancels queue editing, but no longer aborts a running turn (model.ts). Offset 0.
+      # Stop/interrupt on Ctrl+G only. Bare Escape still closes popovers and
+      # cancels queue editing, but no longer aborts a running turn (TUI keybind.ts
+      # + Desktop base.rs).
       ./patches/opencode-esc-no-interrupt.patch
     ];
 
