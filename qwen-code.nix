@@ -61,6 +61,13 @@ self: super: {
         # Honour $SHELL in executeRuntimeShell() so that the sandbox code path
         # (bwrap/Landlock) also respects the configured shell.
         ./patches/qwen-code-runtime-shell.patch
+        # Fixed-interval persistent retry (unattended gateway mode).
+        # When QWEN_CODE_RETRY_FIXED_MS is set, retries every non-auth error
+        # forever at a fixed interval — for providers that return 429 (rate
+        # limit) on every request and never a Retry-After the caller can trust.
+        # The upstream QWEN_CODE_UNATTENDED_RETRY with exponential backoff
+        # stays available alongside this env var.
+        ./qwen-code/retry-forever.patch
       ];
 
       # Upstream hardcodes '/bin/ps' (packages/acp-bridge/src/process-registry.ts POSIX_PS, and

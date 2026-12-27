@@ -1,8 +1,7 @@
 diff --git a/packages/core/src/utils/retry.ts b/packages/core/src/utils/retry.ts
-index d8e5aebc04..faa5880abb 100644
 --- a/packages/core/src/utils/retry.ts
 +++ b/packages/core/src/utils/retry.ts
-@@ -29,6 +29,47 @@ const PERSISTENT_MAX_BACKOFF_MS = 5 * 60 * 1000; // 5 minutes — single retry b
+@@ -29,6 +29,47 @@
  const PERSISTENT_CAP_MS = 6 * 60 * 60 * 1000; // 6 hours — absolute single wait cap
  const HEARTBEAT_INTERVAL_MS = 30_000; // 30 seconds
  
@@ -50,18 +49,7 @@ index d8e5aebc04..faa5880abb 100644
  export interface HttpError extends Error {
    status?: number;
  }
-@@ -252,6 +293,10 @@ async function observedDelay(
-  * Retries a function with exponential backoff and jitter.
-  * Supports persistent retry mode for unattended/CI environments where transient
-  * capacity errors (429/529) should be retried indefinitely rather than failing.
-+ * With QWEN_CODE_RETRY_FIXED_MS set, persistent mode additionally retries every
-+ * non-abort error (any status, any caller predicate) forever, waiting exactly
-+ * that many milliseconds between attempts; 401/403 and credential/billing
-+ * provider codes remain fail-fast.
-  * @param fn The asynchronous function to retry.
-  * @param options Optional retry configuration.
-  * @returns A promise that resolves with the result of the function if successful.
-@@ -297,6 +342,9 @@ export async function retryWithBackoff<T>(
+@@ -324,6 +365,9 @@
    const maxBackoff = persistentMaxBackoffMs ?? PERSISTENT_MAX_BACKOFF_MS;
    const capMs = persistentCapMs ?? PERSISTENT_CAP_MS;
    const heartbeatInterval = heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS;
@@ -71,7 +59,7 @@ index d8e5aebc04..faa5880abb 100644
  
    let attempt = 0;
    let persistentAttempt = 0;
-@@ -388,7 +436,11 @@ export async function retryWithBackoff<T>(
+@@ -417,7 +461,11 @@
        }
  
        // Check for Qwen OAuth quota exceeded error - throw immediately without retry
@@ -84,7 +72,7 @@ index d8e5aebc04..faa5880abb 100644
          debugLogger.error(
            'Qwen OAuth quota exceeded, fast-failing',
            fullClassification,
-@@ -411,7 +463,7 @@ export async function retryWithBackoff<T>(
+@@ -440,7 +488,7 @@
        // friendly message so the session does not hang through the full retry
        // budget with no output. Applies to any auth type since a reset time is
        // the universal signal of a permanently exhausted quota.
@@ -93,16 +81,10 @@ index d8e5aebc04..faa5880abb 100644
          debugLogger.error(
            'Quota exhausted, fast-failing',
            fullClassification,
-@@ -443,8 +495,21 @@ export async function retryWithBackoff<T>(
+@@ -472,8 +520,15 @@
        // path so the request still gets a few attempts but is guaranteed to
        // terminate.
        const isFailFast = fullClassification.diagnosis === 'fail-fast';
-+      // Fixed-interval mode widens the persistent gate past the 429/529
-+      // capacity statuses and past caller predicates: everything except aborts
-+      // (rethrown above) and authentication/access-denied failures retries
-+      // forever. Auth is terminal on both shapes the classifier produces for
-+      // it: the 401/403 'auth-error' verdict and the statusless relay of
-+      // credential/billing provider codes.
 +      const isAuthTerminal =
 +        fullClassification.reason === 'auth-error' ||
 +        (fullClassification.reason === 'permanent-provider-code' &&
@@ -116,7 +98,7 @@ index d8e5aebc04..faa5880abb 100644
  
        // Check if we've exhausted retries or shouldn't retry
        if (!shouldPersist) {
-@@ -459,24 +524,29 @@ export async function retryWithBackoff<T>(
+@@ -488,26 +543,31 @@
        if (shouldPersist) {
          persistentAttempt++;
  
@@ -141,6 +123,7 @@ index d8e5aebc04..faa5880abb 100644
 -            maxDelayMs: Math.min(maxBackoff, capMs),
 -            jitterRatio: 0.25,
 -          });
+-        }
 +          const retryAfterMs =
 +            hasRetryAfterStatus(errorStatus) ||
 +            error instanceof ResponsesHttpError
@@ -160,6 +143,8 @@ index d8e5aebc04..faa5880abb 100644
 +              jitterRatio: 0.25,
 +            });
 +          }
-         }
  
++        }
          const reportedAttempt = persistentAttempt;
+         debugLogger.warn(
+           `[Persistent] Attempt ${reportedAttempt} failed with status ${errorStatus ?? 'unknown'}. ` +
