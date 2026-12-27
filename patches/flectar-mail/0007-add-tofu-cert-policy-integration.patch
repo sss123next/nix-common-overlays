@@ -1,3 +1,156 @@
+diff --git a/crates/flectar-mail-core/src/caldav/http.rs b/crates/flectar-mail-core/src/caldav/http.rs
+index 05224e211..af9031bc9 100644
+--- a/crates/flectar-mail-core/src/caldav/http.rs
++++ b/crates/flectar-mail-core/src/caldav/http.rs
+@@ -4,6 +4,8 @@
+ use crate::error::{CoreError, Result};
+ use crate::http_body;
+ use crate::net::proxy::Owner;
++use crate::net::tls::cert_policy;
++use std::collections::HashMap;
+ 
+ const MAX_DAV_RESPONSE_BODY_BYTES: usize = 32 * 1024 * 1024;
+ const MAX_DAV_URL_BYTES: usize = 16 * 1024;
+@@ -98,11 +100,22 @@ impl HttpTransport {
+     /// Bind credentials to one origin. Server-provided hrefs, persisted
+     /// calendar URLs, and redirects can never forward them elsewhere.
+     /// Requests go through the proxy of `owner`.
+-    pub fn new(owner: Owner, auth: DavAuth, base_url: &str) -> Result<Self> {
++    ///
++    /// `tofu` is the global TOFU store (hostname → PEM bundle) from
++    /// [`Settings::known_certificates`](crate::models::Settings::known_certificates);
++    /// pass an empty map when none is available.  `policy` controls whether
++    /// certificate errors are ignored or pins are enforced.
++    pub fn new(
++        owner: Owner,
++        auth: DavAuth,
++        base_url: &str,
++        tofu: &HashMap<String, String>,
++        policy: &cert_policy::Policy,
++    ) -> Result<Self> {
+         let base_url = validated_dav_url(base_url)?;
+         let origin = base_url.origin();
+         let redirect_origin = origin.clone();
+-        let client = crate::net::proxy::http_builder(owner)
++        let client = crate::net::proxy::http_builder_with_policy(owner, tofu, policy)
+             .user_agent("flectar-mail-caldav/0.1")
+             .timeout(std::time::Duration::from_secs(45))
+             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+diff --git a/crates/flectar-mail-core/src/caldav/task.rs b/crates/flectar-mail-core/src/caldav/task.rs
+index e0d6d4259..68e169a60 100644
+--- a/crates/flectar-mail-core/src/caldav/task.rs
++++ b/crates/flectar-mail-core/src/caldav/task.rs
+@@ -130,6 +130,12 @@ async fn sign_in(
+     credentials: &CredentialStoreHandle,
+     cfg: &ConnectionConfig,
+ ) -> Result<Session> {
++    // Load the global TOFU store for certificate verification.
++    let tofu: std::collections::HashMap<String, String> = db
++        .read(|conn| Ok(repo::settings::get(conn).ok().map(|s| s.known_certificates).unwrap_or_default()))
++        .await?;
++    let policy = crate::net::tls::cert_policy::Policy::Default;
++
+     match cfg.kind {
+         CalendarConnectionKind::Google => {
+             let token = tokens.access_token(cfg.account_id, Provider::Gmail).await?;
+@@ -138,6 +144,8 @@ async fn sign_in(
+                     Owner::Account(cfg.account_id),
+                     DavAuth::Bearer(token.clone()),
+                     &cfg.base_url,
++                    &tofu,
++                    &policy,
+                 )?,
+                 google_token: Some(token),
+             })
+@@ -149,6 +157,8 @@ async fn sign_in(
+                     Owner::Account(cfg.account_id),
+                     DavAuth::Basic(cfg.username.clone(), password),
+                     &cfg.base_url,
++                    &tofu,
++                    &policy,
+                 )?,
+                 google_token: None,
+             })
+diff --git a/crates/flectar-mail-core/src/carddav/http.rs b/crates/flectar-mail-core/src/carddav/http.rs
+index 9d699075a..db28b0825 100644
+--- a/crates/flectar-mail-core/src/carddav/http.rs
++++ b/crates/flectar-mail-core/src/carddav/http.rs
+@@ -3,6 +3,8 @@
+ use crate::error::{CoreError, Result};
+ use crate::http_body;
+ use crate::net::proxy::Owner;
++use crate::net::tls::cert_policy;
++use std::collections::HashMap;
+ 
+ const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+ const MAX_URL_BYTES: usize = 16 * 1024;
+@@ -68,11 +70,23 @@ pub struct HttpTransport {
+ 
+ impl HttpTransport {
+     /// Requests go through the proxy of `owner`.
+-    pub fn new(owner: Owner, username: String, password: String, base_url: &str) -> Result<Self> {
++    ///
++    /// `tofu` is the global TOFU store (hostname → PEM bundle) from
++    /// [`Settings::known_certificates`](crate::models::Settings::known_certificates);
++    /// pass an empty map when none is available.  `policy` controls whether
++    /// certificate errors are ignored or pins are enforced.
++    pub fn new(
++        owner: Owner,
++        username: String,
++        password: String,
++        base_url: &str,
++        tofu: &HashMap<String, String>,
++        policy: &cert_policy::Policy,
++    ) -> Result<Self> {
+         let base = validated_url(base_url)?;
+         let origin = base.origin();
+         let redirect_origin = origin.clone();
+-        let client = crate::net::proxy::http_builder(owner)
++        let client = crate::net::proxy::http_builder_with_policy(owner, tofu, policy)
+             .user_agent("flectar-mail-carddav/0.1")
+             .timeout(std::time::Duration::from_secs(45))
+             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+diff --git a/crates/flectar-mail-core/src/carddav/task.rs b/crates/flectar-mail-core/src/carddav/task.rs
+index 8ca4f7dab..553e04f89 100644
+--- a/crates/flectar-mail-core/src/carddav/task.rs
++++ b/crates/flectar-mail-core/src/carddav/task.rs
+@@ -7,8 +7,9 @@ use crate::{
+     error::{CoreError, Result},
+     events::EventBus,
+     net::proxy::Owner,
++    net::tls::cert_policy,
+ };
+-use std::collections::HashSet;
++use std::collections::{HashMap, HashSet};
+ use tokio::sync::mpsc;
+ 
+ const COLLECTION_REFRESH_SECS: i64 = 6 * 60 * 60;
+@@ -93,11 +94,25 @@ async fn run_cycle(
+         return Ok(());
+     };
+     let password = credentials::load_async(credentials, account_id, Slot::CarddavPassword).await?;
++
++    // Load the global TOFU store for certificate verification.
++    let tofu: HashMap<String, String> = db
++        .read(|conn| {
++            Ok(repo::settings::get(conn)
++                .ok()
++                .map(|s| s.known_certificates)
++                .unwrap_or_default())
++        })
++        .await?;
++    let policy = cert_policy::Policy::Default;
++
+     let transport = HttpTransport::new(
+         Owner::Account(account_id),
+         config.username.clone(),
+         password,
+         &config.base_url,
++        &tofu,
++        &policy,
+     )?;
+     if refresh_collections {
+         let discovered = super::discovery::discover(&transport, &config.base_url).await?;
 diff --git a/crates/flectar-mail-core/src/files/tests.rs b/crates/flectar-mail-core/src/files/tests.rs
 index 91648ab29..dedec4e0d 100644
 --- a/crates/flectar-mail-core/src/files/tests.rs
@@ -255,7 +408,7 @@ index cc5f7392b..ad9c04759 100644
  
  async fn actor(
 diff --git a/crates/flectar-mail-core/src/lib.rs b/crates/flectar-mail-core/src/lib.rs
-index 8955939f8..47b55d964 100644
+index 8955939f8..04fe0a14a 100644
 --- a/crates/flectar-mail-core/src/lib.rs
 +++ b/crates/flectar-mail-core/src/lib.rs
 @@ -447,7 +447,7 @@ fn password_account_config(args: &AddPasswordAccountArgs, id: i64) -> AccountCon
@@ -590,6 +743,73 @@ index 8955939f8..47b55d964 100644
          )
          .await
      }
+@@ -8194,11 +8289,23 @@ impl Core {
+             return Err(CoreError::CardDav("app password is required".into()));
+         }
+         credentials::check_available_async(self.credentials.clone()).await?;
++        let tofu: std::collections::HashMap<String, String> = self
++            .db
++            .read(|conn| {
++                Ok(crate::db::repo::settings::get(conn)
++                    .ok()
++                    .map(|s| s.known_certificates)
++                    .unwrap_or_default())
++            })
++            .await?;
++        let policy = crate::net::tls::cert_policy::Policy::Default;
+         let transport = carddav::http::HttpTransport::new(
+             net::proxy::Owner::Account(args.account_id),
+             args.username.clone(),
+             args.password.clone(),
+             &base_url,
++            &tofu,
++            &policy,
+         )?;
+         let discovered = carddav::discovery::discover(&transport, &base_url).await?;
+ 
+@@ -9042,10 +9149,22 @@ impl Core {
+             (None, None) => return Err(CoreError::CalDav("password is required".into())),
+         };
+ 
++        let tofu: std::collections::HashMap<String, String> = self
++            .calendar_db
++            .read(|conn| {
++                Ok(crate::db::repo::settings::get(conn)
++                    .ok()
++                    .map(|s| s.known_certificates)
++                    .unwrap_or_default())
++            })
++            .await?;
++        let policy = crate::net::tls::cert_policy::Policy::Default;
+         let transport = caldav::HttpTransport::new(
+             net::proxy::Owner::Account(args.account_id),
+             caldav::DavAuth::Basic(username.clone(), password),
+             &url,
++            &tofu,
++            &policy,
+         )?;
+         // Google answers for one calendar at its own address without always
+         // naming it a calendar collection.
+@@ -9184,8 +9303,18 @@ impl Core {
+             .access_token(account_id, Provider::Gmail)
+             .await?;
+         let owner = net::proxy::Owner::Account(account_id);
++        let tofu: std::collections::HashMap<String, String> = self
++            .calendar_db
++            .read(|conn| {
++                Ok(crate::db::repo::settings::get(conn)
++                    .ok()
++                    .map(|s| s.known_certificates)
++                    .unwrap_or_default())
++            })
++            .await?;
++        let policy = crate::net::tls::cert_policy::Policy::Default;
+         let transport =
+-            caldav::HttpTransport::new(owner, caldav::DavAuth::Bearer(token.clone()), &base_url)?;
++            caldav::HttpTransport::new(owner, caldav::DavAuth::Bearer(token.clone()), &base_url, &tofu, &policy)?;
+         caldav::discovery::discover_known_collection(&transport, &base_url).await?;
+         let listed = googlecal::list_calendars(owner, &token).await?;
+         if listed.is_empty() {
 diff --git a/crates/flectar-mail-core/src/models.rs b/crates/flectar-mail-core/src/models.rs
 index 1c63abf4c..c6bdac733 100644
 --- a/crates/flectar-mail-core/src/models.rs
@@ -616,15 +836,25 @@ index 1c63abf4c..c6bdac733 100644
  }
  
 diff --git a/crates/flectar-mail-core/src/net/proxy/mod.rs b/crates/flectar-mail-core/src/net/proxy/mod.rs
-index 2886c96b6..9fa802654 100644
+index 2886c96b6..ed3ee7f4d 100644
 --- a/crates/flectar-mail-core/src/net/proxy/mod.rs
 +++ b/crates/flectar-mail-core/src/net/proxy/mod.rs
-@@ -305,7 +305,7 @@ pub fn try_refused_proxies_again() {
+@@ -305,7 +305,17 @@ pub fn try_refused_proxies_again() {
  /// connections do. The proxy is chosen again for every new connection, so a
  /// change in Settings applies without a new client.
  pub fn http_builder(owner: Owner) -> reqwest::ClientBuilder {
 -    crate::net::tls::client_builder().proxy(reqwest_proxy(owner))
 +    crate::net::tls::client_builder_default().proxy(reqwest_proxy(owner))
++}
++
++/// Like [`http_builder`], but with explicit TOFU store and certificate
++/// policy for TLS certificate verification.
++pub fn http_builder_with_policy(
++    owner: Owner,
++    tofu: &std::collections::HashMap<String, String>,
++    policy: &crate::net::tls::cert_policy::Policy,
++) -> reqwest::ClientBuilder {
++    crate::net::tls::client_builder(tofu, policy).proxy(reqwest_proxy(owner))
  }
  
  /// The proxy rule of `owner`'s HTTP clients, for clients built elsewhere.
