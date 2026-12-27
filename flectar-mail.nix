@@ -30,6 +30,7 @@ self: super: {
         ./patches/flectar-mail/0005-add-sort-by-message-size.patch
         ./patches/flectar-mail/0006-sql-level-size-sort.patch
         ./patches/flectar-mail/0007-add-tofu-cert-policy-integration.patch
+        ./patches/flectar-mail/0008-restore-password-cache-ui.patch
       ];
 
       nativeBuildInputs = [
