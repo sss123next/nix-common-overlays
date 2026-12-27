@@ -7,15 +7,15 @@ self: super: {
       let
         # Пин апстрима: релизных тегов у ik_llama.cpp нет (только стаб t0002),
         # см. research/nix-overlays/git-version-packaging.
-        srcRev = "34eb4f67b42ef7c61fdc10a561022788bc3c9191";
+        srcRev = "2bdaeff87b60f04b25577d7fc27b01fe4124243b";
         # Реквизиты для build-info (в tarball'е .git нет → git-ветка не сработает):
-        # 5547 = rev-list --count main на момент пина srcRev.
-        buildNumber = "5547";
-        buildCommit = "34eb4f67";
+        # 5565 = rev-list --count main на момент пина srcRev.
+        buildNumber = "5565";
+        buildCommit = "2bdaeff8";
       in
       {
         pname = "ik_llama-cpp-vulkan";
-        version = "unstable-2026-12-26";
+        version = "unstable-2026-12-27";
 
         # fetchGit с ref без rev невозможен в pure-mode (flake eval падает:
         # "in pure evaluation mode, 'fetchGit' doesn't fetch unlocked input"),
@@ -24,7 +24,7 @@ self: super: {
           owner = "ikawrakow";
           repo = "ik_llama.cpp";
           rev = srcRev;
-          hash = "sha256-dS/dhUrDTsJYW9c4pIFJbf2l7srjZM8DhA73udLW6AU=";
+          hash = "sha256-MRBeVw6RWG2gQ26H++gEegK9FFsfRIRxzsxpPhCyD18=";
         };
 
         # --print-stats / --no-print-stats / --stats-interval N: тонкий вывод
@@ -54,12 +54,11 @@ self: super: {
         # build_kimi_k3.cpp теперь нативный в апстриме (03a2ac05)
         # prePatch и добавление в CMakeLists.txt удалены.
 
-        # Базовый уровень инструкций — AVX2. -march=native не использовать:
-        # сборка идёт на удалённых билдерах, целевая машина неизвестна.
-        # ggml сам включает -mavx/-mavx2/-mfma (GGML_AVX/AVX2=ON при
-        # GGML_NATIVE=OFF), здесь флаги распространяются на common/examples/server.
-        NIX_CFLAGS_COMPILE = "-mavx -mavx2 -mssse3 -mfma -mf16c -mbmi2 -fno-finite-math-only -O3";
-        NIX_CXXFLAGS_COMPILE = "-mavx -mavx2 -mssse3 -mfma -mf16c -mbmi2 -fno-finite-math-only -O3";
+        # -march=native не использовать: сборка идёт на удалённых билдерах,
+        # целевая машина неизвестна. ggml сам раздаёт AVX-флаги через cmake-опции
+        # GGML_AVX=ON, GGML_AVX2=ON, GGML_FMA=ON, GGML_F16C=ON, GGML_BMI2=ON
+        # (INS_ENB=ON при GGML_NATIVE=OFF). NIX_CFLAGS_COMPILE не используем:
+        # он бьёт по всем компиляциям и вызывает SIGILL на билдерах без AVX2.
 
         buildInputs = [
           vulkan-headers
