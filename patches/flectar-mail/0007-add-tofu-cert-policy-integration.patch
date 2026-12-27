@@ -1,18 +1,53 @@
+diff --git a/crates/flectar-mail-core/src/files/tests.rs b/crates/flectar-mail-core/src/files/tests.rs
+index 91648ab29..dedec4e0d 100644
+--- a/crates/flectar-mail-core/src/files/tests.rs
++++ b/crates/flectar-mail-core/src/files/tests.rs
+@@ -482,7 +482,7 @@ async fn streamed_upload_pins_length_and_reports_progress_across_tasks() {
+         .unwrap();
+     let (base, requests) = server(vec![(201, String::new(), String::new())]).await;
+     tokio::spawn(async move {
+-        crate::net::tls::client_builder()
++        crate::net::tls::client_builder_default()
+             .build()
+             .unwrap()
+             .put(base)
 diff --git a/crates/flectar-mail-core/src/imap/mod.rs b/crates/flectar-mail-core/src/imap/mod.rs
-index d2f8c39..c3124ac 100644
+index d2f8c39ae..dac0533fe 100644
 --- a/crates/flectar-mail-core/src/imap/mod.rs
 +++ b/crates/flectar-mail-core/src/imap/mod.rs
-@@ -596,7 +596,8 @@ pub async fn connect_with_settings(
+@@ -578,13 +578,19 @@ where
+ 
+ /// Connect with TLS from the first byte, trusting only the system roots,
+ /// through the app's proxy.
+-pub async fn connect(host: &str, port: u16, creds: ImapCredentials) -> Result<Session> {
++pub async fn connect(
++    host: &str,
++    port: u16,
++    creds: ImapCredentials,
++    tofu: &HashMap<String, String>,
++) -> Result<Session> {
+     use crate::models::{ConnectionSecurity, MailConnectionSettings};
+     connect_with_settings(
+         host,
+         port,
+         creds,
+         &MailConnectionSettings::new(ConnectionSecurity::Tls, ConnectionSecurity::Tls),
++        tofu,
+     )
+     .await
+ }
+@@ -595,8 +601,9 @@ pub async fn connect_with_settings(
+     port: u16,
      creds: ImapCredentials,
      settings: &crate::models::MailConnectionSettings,
++    tofu: &HashMap<String, String>,
  ) -> Result<Session> {
 -    connect_as(net::proxy::Owner::App, host, port, creds, settings).await
-+    let empty_tofu = HashMap::new();
-+    connect_as(net::proxy::Owner::App, host, port, creds, settings, &empty_tofu).await
++    connect_as(net::proxy::Owner::App, host, port, creds, settings, tofu).await
  }
  
  /// Connect as `settings` say, through the proxy of `owner`.
-@@ -606,13 +607,14 @@ pub async fn connect_as(
+@@ -606,13 +613,14 @@ pub async fn connect_as(
      port: u16,
      creds: ImapCredentials,
      settings: &crate::models::MailConnectionSettings,
@@ -28,7 +63,7 @@ index d2f8c39..c3124ac 100644
          .await
          .map_err(|_| {
              tracing::warn!(%host, port, seconds = timeout.as_secs(), "imap connect: timed out");
-@@ -629,6 +631,7 @@ async fn connect_inner(
+@@ -629,6 +637,7 @@ async fn connect_inner(
      port: u16,
      creds: ImapCredentials,
      settings: &crate::models::MailConnectionSettings,
@@ -36,7 +71,7 @@ index d2f8c39..c3124ac 100644
  ) -> Result<Session> {
      use crate::models::ConnectionSecurity;
      let security = settings.incoming_security;
-@@ -637,7 +640,7 @@ async fn connect_inner(
+@@ -637,7 +646,7 @@ async fn connect_inner(
              "OAuth sign-in needs an encrypted connection.".into(),
          ));
      }
@@ -45,8 +80,182 @@ index d2f8c39..c3124ac 100644
      let scheme = if security == ConnectionSecurity::Tls {
          "imaps"
      } else {
+diff --git a/crates/flectar-mail-core/src/jmap/client.rs b/crates/flectar-mail-core/src/jmap/client.rs
+index 41427124f..9d174e554 100644
+--- a/crates/flectar-mail-core/src/jmap/client.rs
++++ b/crates/flectar-mail-core/src/jmap/client.rs
+@@ -370,6 +370,8 @@ pub async fn connect(config: &AccountConfig, secret: &str) -> Result<ConnectedCl
+             secret,
+             &config.jmap_url,
+             config.jmap_account_id.as_deref(),
++            &HashMap::new(),
++            &crate::net::tls::cert_policy::Policy::Default,
+         ),
+     )
+     .await
+@@ -382,6 +384,28 @@ pub async fn connect_with(
+     secret: &str,
+     server: &str,
+     preferred_account_id: Option<&str>,
++) -> Result<ConnectedClient> {
++    connect_with_full(
++        email,
++        username,
++        secret,
++        server,
++        preferred_account_id,
++        &HashMap::new(),
++        &crate::net::tls::cert_policy::Policy::Default,
++    )
++    .await
++}
++
++/// Like [`connect_with`], but with explicit TOFU store and certificate policy.
++pub async fn connect_with_full(
++    email: &str,
++    username: &str,
++    secret: &str,
++    server: &str,
++    preferred_account_id: Option<&str>,
++    tofu: &HashMap<String, String>,
++    policy: &crate::net::tls::cert_policy::Policy,
+ ) -> Result<ConnectedClient> {
+     connect_as(
+         Owner::App,
+@@ -390,6 +414,8 @@ pub async fn connect_with(
+         secret,
+         server,
+         preferred_account_id,
++        tofu,
++        policy,
+     )
+     .await
+ }
+@@ -401,6 +427,8 @@ pub(crate) async fn connect_as(
+     secret: &str,
+     server: &str,
+     preferred_account_id: Option<&str>,
++    tofu: &HashMap<String, String>,
++    policy: &crate::net::tls::cert_policy::Policy,
+ ) -> Result<ConnectedClient> {
+     let base_url = normalize_base_url(server, email)?;
+     let url = Url::parse(&base_url)
+@@ -441,6 +469,8 @@ pub(crate) async fn connect_as(
+         username,
+         secret,
+         first_scheme,
++        tofu,
++        policy,
+     )
+     .await
+     {
+@@ -459,6 +489,8 @@ pub(crate) async fn connect_as(
+                 username,
+                 secret,
+                 second_scheme,
++                tofu,
++                policy,
+             )
+             .await
+             {
+@@ -680,6 +712,8 @@ async fn connect_authenticated(
+     username: &str,
+     secret: &str,
+     scheme: AuthenticationScheme,
++    tofu: &HashMap<String, String>,
++    policy: &crate::net::tls::cert_policy::Policy,
+ ) -> std::result::Result<Client, jmap_client::Error> {
+     let credentials = match scheme {
+         AuthenticationScheme::Bearer => Credentials::bearer(secret),
+@@ -687,7 +721,7 @@ async fn connect_authenticated(
+     };
+     Client::new()
+         .proxy(net::proxy::reqwest_proxy(owner))
+-        .tls_config(net::tls::http_config())
++        .tls_config(net::tls::http_config(tofu, policy))
+         .credentials(credentials)
+         .timeout(net::timeouts::scaled(REQUEST_TIMEOUT))
+         // Public cross-host redirects are resolved before authentication.
+@@ -924,6 +958,26 @@ pub(crate) mod tests {
+         assert_eq!(submission_delay(&none, "u1"), 0);
+     }
+ 
++    /// Test helper: connect without TOFU or custom policy.
++    async fn connect_with_test(
++        email: &str,
++        username: &str,
++        secret: &str,
++        server: &str,
++        preferred_account_id: Option<&str>,
++    ) -> Result<ConnectedClient> {
++        connect_with_full(
++            email,
++            username,
++            secret,
++            server,
++            preferred_account_id,
++            &HashMap::new(),
++            &crate::net::tls::cert_policy::Policy::Default,
++        )
++        .await
++    }
++
+     async fn read_request_head(stream: &mut tokio::net::TcpStream) -> String {
+         let mut request = Vec::with_capacity(1024);
+         let mut chunk = [0; 1024];
+@@ -1362,7 +1416,7 @@ pub(crate) mod tests {
+ 
+     #[tokio::test]
+     async fn transport_failures_say_what_went_wrong() {
+-        let http = crate::net::tls::client_builder()
++        let http = crate::net::tls::client_builder_default()
+             .timeout(std::time::Duration::from_millis(200))
+             .build()
+             .unwrap();
+@@ -1434,7 +1488,7 @@ pub(crate) mod tests {
+ 
+     async fn status_error(status: &'static str, headers: &'static str) -> CoreError {
+         let url = answer_once(status, headers).await;
+-        let response = crate::net::tls::client_builder()
++        let response = crate::net::tls::client_builder_default()
+             .build()
+             .unwrap()
+             .get(&url)
+diff --git a/crates/flectar-mail-core/src/jmap/sync.rs b/crates/flectar-mail-core/src/jmap/sync.rs
+index cc5f7392b..ad9c04759 100644
+--- a/crates/flectar-mail-core/src/jmap/sync.rs
++++ b/crates/flectar-mail-core/src/jmap/sync.rs
+@@ -140,7 +140,27 @@ async fn sync_sender_identities(
+ async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<ConnectedClient> {
+     let secret =
+         credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password).await?;
+-    client::connect(config, &secret).await
++    let tofu: std::collections::HashMap<String, String> = ctx
++        .db
++        .read(|conn| {
++            Ok(crate::db::repo::settings::get(conn)
++                .ok()
++                .map(|s| s.known_certificates)
++                .unwrap_or_default())
++        })
++        .await
++        .unwrap_or_default();
++    client::connect_as(
++        config.proxy_owner(),
++        &config.email,
++        &config.username,
++        &secret,
++        &config.jmap_url,
++        config.jmap_account_id.as_deref(),
++        &tofu,
++        &config.settings.connection.cert_policy(),
++    )
++    .await
+ }
+ 
+ async fn actor(
 diff --git a/crates/flectar-mail-core/src/lib.rs b/crates/flectar-mail-core/src/lib.rs
-index 8955939..f14c3bd 100644
+index 8955939f8..47b55d964 100644
 --- a/crates/flectar-mail-core/src/lib.rs
 +++ b/crates/flectar-mail-core/src/lib.rs
 @@ -447,7 +447,7 @@ fn password_account_config(args: &AddPasswordAccountArgs, id: i64) -> AccountCon
@@ -143,7 +352,7 @@ index 8955939..f14c3bd 100644
      /// The folders an IMAP account's roles such as Sent go to, with the one
      /// each goes to unless one is chosen, the one chosen by hand, and the
      /// folders a role can go to (#252).
-@@ -2327,43 +2389,40 @@ impl Core {
+@@ -2327,60 +2389,59 @@ impl Core {
  
      /// Try to capture the server's untrusted certificate for a TOFU dialog,
      /// after the real connection already failed.
@@ -211,9 +420,17 @@ index 8955939..f14c3bd 100644
 +            .map(|s| s.known_certificates.clone())
 +            .unwrap_or_default();
          let result = match args.mail_protocol {
-             MailProtocol::Jmap => crate::jmap::client::connect_with(
+-            MailProtocol::Jmap => crate::jmap::client::connect_with(
++            MailProtocol::Jmap => crate::jmap::client::connect_with_full(
                  &args.email,
-@@ -2376,11 +2435,11 @@ impl Core {
+                 &args.username,
+                 &args.password,
+                 &args.jmap_url,
+                 None,
++                &tofu,
++                &crate::net::tls::cert_policy::Policy::Default,
+             )
+             .await
              .map(|_| ())
              .map_err(|error| error.to_client_json()),
              MailProtocol::Imap => self
@@ -227,7 +444,7 @@ index 8955939..f14c3bd 100644
                  .await
                  .map(drop)
                  .map_err(|error| error.to_string()),
-@@ -2398,7 +2457,7 @@ impl Core {
+@@ -2398,7 +2459,7 @@ impl Core {
                  // TOFU dialog.  This connects a second time with a capturing
                  // verifier; it is best-effort and may also fail (the port
                  // could be wrong, the server may have timed out, etc.).
@@ -236,7 +453,7 @@ index 8955939..f14c3bd 100644
                  ConnectionTestResult {
                      ok: false,
                      error: Some(error),
-@@ -2409,8 +2468,14 @@ impl Core {
+@@ -2409,8 +2470,14 @@ impl Core {
      }
  
      /// Checks the servers of a new account, or of account `id` being edited.
@@ -252,7 +469,7 @@ index 8955939..f14c3bd 100644
          let mut session = with_username_fallback(
              args,
              owner,
-@@ -2425,6 +2490,7 @@ impl Core {
+@@ -2425,6 +2492,7 @@ impl Core {
                      args.incoming_port,
                      creds,
                      &args.connection,
@@ -260,7 +477,7 @@ index 8955939..f14c3bd 100644
                  )
                  .await
              },
-@@ -2434,7 +2500,7 @@ impl Core {
+@@ -2434,7 +2502,7 @@ impl Core {
          let mailbox_result = imap::select(&mut session, "INBOX").await.map(|_| ());
          imap::logout(session).await;
          mailbox_result?;
@@ -269,7 +486,7 @@ index 8955939..f14c3bd 100644
      }
  
      /// Returns what the POP3 server announced, which the first sync has to
-@@ -2443,13 +2509,15 @@ impl Core {
+@@ -2443,13 +2511,15 @@ impl Core {
          &self,
          args: &mut AddPasswordAccountArgs,
          id: i64,
@@ -287,13 +504,13 @@ index 8955939..f14c3bd 100644
          Ok(probe)
      }
  
-@@ -2614,6 +2682,15 @@ impl Core {
+@@ -2614,6 +2684,15 @@ impl Core {
          let mut pop3_probe = None;
          // The checks wait as long as the account's server timeout says (#252).
          let server_timeout = args.connection.server_timeout();
 +
 +        // --- TOFU: known certificates from the global settings ---
-+        let mut tofu: HashMap<String, String> = self
++        let tofu: HashMap<String, String> = self
 +            .get_settings()
 +            .await
 +            .ok()
@@ -303,7 +520,15 @@ index 8955939..f14c3bd 100644
          let jmap_account_id = match args.mail_protocol {
              MailProtocol::Jmap => Some(
                  net::timeouts::scope(
-@@ -2631,18 +2708,20 @@ impl Core {
+@@ -2625,24 +2704,28 @@ impl Core {
+                         &args.password,
+                         &args.jmap_url,
+                         None,
++                        &tofu,
++                        &args.connection.cert_policy(),
+                     ),
+                 )
+                 .await?
                  .account_id,
              ),
              MailProtocol::Imap => {
@@ -333,7 +558,7 @@ index 8955939..f14c3bd 100644
                  None
              }
              MailProtocol::Gmail => return Err(gmail_needs_google_sign_in()),
-@@ -5796,6 +5875,11 @@ impl Core {
+@@ -5796,6 +5879,11 @@ impl Core {
              .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))
      }
  
@@ -345,23 +570,28 @@ index 8955939..f14c3bd 100644
      async fn folder_for_child(
          &self,
          account_id: i64,
-@@ -5835,12 +5919,14 @@ impl Core {
+@@ -5835,12 +5923,19 @@ impl Core {
                  access_token: self.tokens.access_token(config.id, config.provider).await?,
              },
          };
-+        let empty_tofu = HashMap::new();
++        let tofu: HashMap<String, String> = self
++            .get_settings()
++            .await
++            .ok()
++            .map(|s| s.known_certificates.clone())
++            .unwrap_or_default();
          imap::connect_as(
              config.proxy_owner(),
              &config.incoming_host,
              config.incoming_port,
              credentials,
              &config.settings.connection,
-+            &empty_tofu,
++            &tofu,
          )
          .await
      }
 diff --git a/crates/flectar-mail-core/src/models.rs b/crates/flectar-mail-core/src/models.rs
-index 953bee3..cefd1f7 100644
+index 1c63abf4c..c6bdac733 100644
 --- a/crates/flectar-mail-core/src/models.rs
 +++ b/crates/flectar-mail-core/src/models.rs
 @@ -378,8 +378,18 @@ impl MailConnectionSettings {
@@ -385,8 +615,21 @@ index 953bee3..cefd1f7 100644
      }
  }
  
+diff --git a/crates/flectar-mail-core/src/net/proxy/mod.rs b/crates/flectar-mail-core/src/net/proxy/mod.rs
+index 2886c96b6..9fa802654 100644
+--- a/crates/flectar-mail-core/src/net/proxy/mod.rs
++++ b/crates/flectar-mail-core/src/net/proxy/mod.rs
+@@ -305,7 +305,7 @@ pub fn try_refused_proxies_again() {
+ /// connections do. The proxy is chosen again for every new connection, so a
+ /// change in Settings applies without a new client.
+ pub fn http_builder(owner: Owner) -> reqwest::ClientBuilder {
+-    crate::net::tls::client_builder().proxy(reqwest_proxy(owner))
++    crate::net::tls::client_builder_default().proxy(reqwest_proxy(owner))
+ }
+ 
+ /// The proxy rule of `owner`'s HTTP clients, for clients built elsewhere.
 diff --git a/crates/flectar-mail-core/src/net/tls.rs b/crates/flectar-mail-core/src/net/tls.rs
-index 05eae2d..2be36d7 100644
+index 05eae2d54..c5c662563 100644
 --- a/crates/flectar-mail-core/src/net/tls.rs
 +++ b/crates/flectar-mail-core/src/net/tls.rs
 @@ -7,6 +7,7 @@ pub mod cert_policy;
@@ -446,7 +689,59 @@ index 05eae2d..2be36d7 100644
                  let certificate = rustls::server::ParsedCertificate::try_from(end_entity)?;
                  rustls::client::verify_server_name(&certificate, server_name)?;
                  return Ok(ServerCertVerified::assertion());
-@@ -305,7 +310,7 @@ pub fn trusted_certificates(pem: &str) -> Result<Vec<rustls::pki_types::Certific
+@@ -246,18 +251,47 @@ fn client_config(verifier: Arc<dyn ServerCertVerifier>) -> rustls::ClientConfig
+ /// TLS for the app's HTTP clients, with the certificate checks of mail
+ /// connections. reqwest takes a preconfigured config as it is, so the
+ /// HTTP/2 and HTTP/1.1 it offers in its own configs are offered here.
+-pub(crate) fn http_config() -> rustls::ClientConfig {
+-    let mut config = client_config(system_verifier());
++///
++/// `tofu` is the global TOFU store (hostname → PEM bundle) from
++/// [`Settings::known_certificates`]; pass an empty map when none is
++/// available.  `policy` controls whether certificate errors are ignored
++/// or pins are enforced.
++pub(crate) fn http_config(
++    tofu: &HashMap<String, String>,
++    policy: &cert_policy::Policy,
++) -> rustls::ClientConfig {
++    let verifier = build_policy_verifier("", tofu, policy, None)
++        .unwrap_or_else(|_| system_verifier());
++    let mut config = client_config(verifier);
+     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+     config
+ }
+ 
++/// Convenience wrapper around [`http_config`] that uses an empty TOFU store
++/// and the default certificate policy (system trust only).
++#[allow(dead_code)]
++pub(crate) fn http_config_default() -> rustls::ClientConfig {
++    http_config(&HashMap::new(), &cert_policy::Policy::Default)
++}
++
+ /// The start of every HTTP client of the app: reqwest's builder with these
+ /// certificate checks (`http_config`). On Android only these checks work,
+ /// so clippy.toml rejects reqwest's own constructors everywhere else.
++///
++/// `tofu` and `policy` are forwarded to [`http_config`]; see its docs.
+ #[allow(clippy::disallowed_methods)]
+-pub fn client_builder() -> reqwest::ClientBuilder {
+-    reqwest::Client::builder().tls_backend_preconfigured(http_config())
++pub fn client_builder(
++    tofu: &HashMap<String, String>,
++    policy: &cert_policy::Policy,
++) -> reqwest::ClientBuilder {
++    reqwest::Client::builder().tls_backend_preconfigured(http_config(tofu, policy))
++}
++
++/// Convenience wrapper around [`client_builder`] that uses an empty TOFU store
++/// and the default certificate policy (system trust only).
++#[allow(clippy::disallowed_methods)]
++pub fn client_builder_default() -> reqwest::ClientBuilder {
++    client_builder(&HashMap::new(), &cert_policy::Policy::Default)
+ }
+ 
+ fn system_connector() -> TlsConnector {
+@@ -305,7 +339,7 @@ pub fn trusted_certificates(pem: &str) -> Result<Vec<rustls::pki_types::Certific
  /// certificates the user imported for this account, respecting the given
  /// certificate [`Policy`].
  pub fn connector(pem: &str) -> Result<TlsConnector> {
@@ -455,7 +750,7 @@ index 05eae2d..2be36d7 100644
  }
  
  /// Like [`connector`], but also returns a [`CapturingVerifier`] that captures
-@@ -314,25 +319,34 @@ pub fn connector(pem: &str) -> Result<TlsConnector> {
+@@ -314,25 +348,34 @@ pub fn connector(pem: &str) -> Result<TlsConnector> {
  /// handshake to obtain the certificate details for a TOFU prompt.
  pub fn connector_with_capture(
      pem: &str,
@@ -495,7 +790,7 @@ index 05eae2d..2be36d7 100644
      policy: &Policy,
      capture: Option<&Arc<CapturingVerifier>>,
  ) -> Result<Arc<dyn ServerCertVerifier>> {
-@@ -343,16 +357,37 @@ fn build_policy_verifier(
+@@ -343,16 +386,37 @@ fn build_policy_verifier(
          system_verifier()
      };
  
@@ -540,7 +835,7 @@ index 05eae2d..2be36d7 100644
          }
          let imported_roots = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider())
              .build()
-@@ -360,7 +395,7 @@ fn build_policy_verifier(
+@@ -360,7 +424,7 @@ fn build_policy_verifier(
          Arc::new(AccountVerifier {
              system: base,
              imported_roots,
@@ -549,7 +844,7 @@ index 05eae2d..2be36d7 100644
          })
      };
  
-@@ -395,6 +430,11 @@ pub fn handshake_advice(error: &std::io::Error) -> &'static str {
+@@ -395,6 +459,11 @@ pub fn handshake_advice(error: &std::io::Error) -> &'static str {
          .get_ref()
          .and_then(|inner| inner.downcast_ref::<rustls::Error>());
      match tls {
@@ -561,59 +856,26 @@ index 05eae2d..2be36d7 100644
          Some(rustls::Error::InvalidCertificate(
              CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
          )) => "Use the server name shown on its certificate.",
-diff --git a/crates/flectar-mail-core/src/net/tls/cert_policy.rs b/crates/flectar-mail-core/src/net/tls/cert_policy.rs
-index 9599077..f691303 100644
---- a/crates/flectar-mail-core/src/net/tls/cert_policy.rs
-+++ b/crates/flectar-mail-core/src/net/tls/cert_policy.rs
-@@ -365,24 +365,35 @@ impl ServerCertVerifier for PinningVerifier {
-         ocsp_response: &[u8],
-         now: UnixTime,
-     ) -> std::result::Result<ServerCertVerified, rustls::Error> {
--        // First, normal verification.
--        self.inner
--            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)?;
--
--        // Then pinning check.
-+        // Compute the SPKI fingerprint before the pinning check so we
-+        // still get a PinningError when normal verification succeeds but
-+        // the cert does not match the stored pin.
-         let parsed = webpki::EndEntityCert::try_from(end_entity)
-             .map_err(|_| rustls::Error::General("cannot parse end-entity certificate for pinning".into()))?;
-         let actual = spki_fingerprint_hex(&parsed.subject_public_key_info());
+@@ -459,11 +528,12 @@ mod tests {
  
-+        // If the certificate matches a pinned fingerprint, accept it
-+        // regardless of the normal verification result.  This allows
-+        // pinning to override UnknownIssuer (self-signed, TOFU) and
-+        // other trust-chain errors, and still provides the extra
-+        // security of pinning on top of normal verification.
-         if self.fingerprints.iter().any(|p| p == &actual) {
--            Ok(ServerCertVerified::assertion())
--        } else {
--            Err(rustls::Error::InvalidCertificate(
--                CertificateError::Other(rustls::OtherError(Arc::new(
--                    PinningError::new(self.fingerprints.clone(), actual),
--                ))),
--            ))
-+            return Ok(ServerCertVerified::assertion());
-         }
-+
-+        // Not pinned: fall through to normal verification.  When normal
-+        // verification also fails the connection is rejected with that
-+        // error (e.g. UnknownIssuer); when it succeeds then the
-+        // certificate did not match any stored pin, which is a pinning
-+        // failure (the server's certificate changed).
-+        self.inner
-+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)?;
-+
-+        Err(rustls::Error::InvalidCertificate(
-+            CertificateError::Other(rustls::OtherError(Arc::new(
-+                PinningError::new(self.fingerprints.clone(), actual),
-+            ))),
-+        ))
+     #[test]
+     fn http_clients_offer_http2_and_http1_with_these_checks() {
++        use cert_policy::Policy;
+         assert_eq!(
+-            http_config().alpn_protocols,
++            http_config_default().alpn_protocols,
+             vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+         );
+-        client_builder().build().unwrap();
++        client_builder_default().build().unwrap();
      }
  
-     fn verify_tls12_signature(
-@@ -413,7 +424,7 @@ impl ServerCertVerifier for PinningVerifier {
+     #[test]
+diff --git a/crates/flectar-mail-core/src/net/tls/cert_policy.rs b/crates/flectar-mail-core/src/net/tls/cert_policy.rs
+index 95990770f..7cedf3f82 100644
+--- a/crates/flectar-mail-core/src/net/tls/cert_policy.rs
++++ b/crates/flectar-mail-core/src/net/tls/cert_policy.rs
+@@ -413,7 +413,7 @@ impl ServerCertVerifier for PinningVerifier {
  // ---------------------------------------------------------------------------
  
  #[derive(Debug)]
@@ -623,7 +885,7 @@ index 9599077..f691303 100644
      actual: String,
  }
 diff --git a/crates/flectar-mail-core/src/pop3/mod.rs b/crates/flectar-mail-core/src/pop3/mod.rs
-index 3428a49..e46f314 100644
+index 3428a498b..e46f314c0 100644
 --- a/crates/flectar-mail-core/src/pop3/mod.rs
 +++ b/crates/flectar-mail-core/src/pop3/mod.rs
 @@ -18,6 +18,7 @@ use crate::models::ConnectionSecurity;
@@ -653,7 +915,7 @@ index 3428a49..e46f314 100644
          let scheme = if server.security == ConnectionSecurity::Tls {
              "pop3s"
 diff --git a/crates/flectar-mail-core/src/pop3/tests.rs b/crates/flectar-mail-core/src/pop3/tests.rs
-index 7846d0e..94dc7e5 100644
+index 7846d0e96..94dc7e5fb 100644
 --- a/crates/flectar-mail-core/src/pop3/tests.rs
 +++ b/crates/flectar-mail-core/src/pop3/tests.rs
 @@ -128,6 +128,7 @@ fn server_at(port: u16, security: ConnectionSecurity) -> Server<'static> {
@@ -665,7 +927,7 @@ index 7846d0e..94dc7e5 100644
          timeout: crate::net::timeouts::STANDARD,
      }
 diff --git a/crates/flectar-mail-core/src/sieve/managesieve.rs b/crates/flectar-mail-core/src/sieve/managesieve.rs
-index 7fa7abc..adfadc7 100644
+index 7fa7abc0d..adfadc786 100644
 --- a/crates/flectar-mail-core/src/sieve/managesieve.rs
 +++ b/crates/flectar-mail-core/src/sieve/managesieve.rs
 @@ -169,7 +169,11 @@ impl Session {
@@ -682,7 +944,7 @@ index 7fa7abc..adfadc7 100644
          let tcp = net::proxy::connect_for(server.owner, "sieve", server.host, server.port).await?;
          let stream = match server.security {
 diff --git a/crates/flectar-mail-core/src/smtp/mod.rs b/crates/flectar-mail-core/src/smtp/mod.rs
-index 1bde3ef..afe41bf 100644
+index 1bde3ef9a..afe41bfb9 100644
 --- a/crates/flectar-mail-core/src/smtp/mod.rs
 +++ b/crates/flectar-mail-core/src/smtp/mod.rs
 @@ -14,6 +14,7 @@ use lettre::transport::smtp::{
@@ -765,7 +1027,7 @@ index 1bde3ef..afe41bf 100644
          .command(Noop)
          .await
 diff --git a/crates/flectar-mail-core/src/sync/engine.rs b/crates/flectar-mail-core/src/sync/engine.rs
-index 29b6bc0..0db2da9 100644
+index 29b6bc048..0db2da9ff 100644
 --- a/crates/flectar-mail-core/src/sync/engine.rs
 +++ b/crates/flectar-mail-core/src/sync/engine.rs
 @@ -1832,12 +1832,25 @@ pub(crate) async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<Ses
@@ -803,7 +1065,7 @@ index 29b6bc0..0db2da9 100644
              .await
          }
 diff --git a/crates/flectar-mail-core/src/sync/pop3.rs b/crates/flectar-mail-core/src/sync/pop3.rs
-index b7bc365..01796a5 100644
+index b7bc3650f..01796a5c7 100644
 --- a/crates/flectar-mail-core/src/sync/pop3.rs
 +++ b/crates/flectar-mail-core/src/sync/pop3.rs
 @@ -360,6 +360,7 @@ async fn load_password(
@@ -871,8 +1133,21 @@ index b7bc365..01796a5 100644
          .await
          .map_err(Failure::into_error)?;
      let signed_in_at = now_ms();
+diff --git a/crates/flectar-mail-core/src/unsubscribe.rs b/crates/flectar-mail-core/src/unsubscribe.rs
+index ef85facf7..55168a84a 100644
+--- a/crates/flectar-mail-core/src/unsubscribe.rs
++++ b/crates/flectar-mail-core/src/unsubscribe.rs
+@@ -90,7 +90,7 @@ const ONE_CLICK_FORM: &str = "--flectar-one-click\r\nContent-Disposition: form-d
+ /// are followed (the endpoint must not require them) and no cookies are sent.
+ pub async fn post_one_click(url: &str) -> Result<()> {
+     let url = validated_public_https_url(url)?;
+-    let mut client = crate::net::tls::client_builder()
++    let mut client = crate::net::tls::client_builder_default()
+         .redirect(reqwest::redirect::Policy::none())
+         .connect_timeout(Duration::from_secs(8))
+         .timeout(Duration::from_secs(20))
 diff --git a/src/account_controller.rs b/src/account_controller.rs
-index 2403702..430140f 100644
+index 240370235..430140fa4 100644
 --- a/src/account_controller.rs
 +++ b/src/account_controller.rs
 @@ -455,6 +455,15 @@ pub(super) fn apply_connected_accounts(
@@ -892,7 +1167,7 @@ index 2403702..430140f 100644
                  provider_calendar_connected: calendars.iter().any(|connection| {
                      connection.kind != flectar_mail_core::models::CalendarConnectionKind::Generic
 diff --git a/src/data_controller.rs b/src/data_controller.rs
-index 470dcf5..6dbecec 100644
+index 470dcf51d..6dbececc6 100644
 --- a/src/data_controller.rs
 +++ b/src/data_controller.rs
 @@ -1600,6 +1600,7 @@ pub(super) fn register_data_management_callbacks(
@@ -904,7 +1179,7 @@ index 470dcf5..6dbecec 100644
                          .await;
                  });
 diff --git a/src/mail.rs b/src/mail.rs
-index 340fe6c..3c151b5 100644
+index fb977a0e0..1392b2140 100644
 --- a/src/mail.rs
 +++ b/src/mail.rs
 @@ -15,7 +15,7 @@ use flectar_mail_core::{
@@ -916,7 +1191,7 @@ index 340fe6c..3c151b5 100644
      },
  };
  #[cfg(test)]
-@@ -2427,6 +2427,72 @@ impl CoreMailSource {
+@@ -2475,6 +2475,72 @@ impl CoreMailSource {
              .map_err(|error| error.to_string())
      }
  
@@ -989,7 +1264,7 @@ index 340fe6c..3c151b5 100644
      pub async fn set_account_color(
          &self,
          account_id: i64,
-@@ -3131,6 +3197,15 @@ impl CoreMailSource {
+@@ -3179,6 +3245,15 @@ impl CoreMailSource {
              .map_err(|error| error.to_string())
      }
  
@@ -1006,7 +1281,7 @@ index 340fe6c..3c151b5 100644
          &self,
          provider: Provider,
 diff --git a/src/main.rs b/src/main.rs
-index 22d686a..3daf1f8 100644
+index 971cd62b8..c4632e843 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -173,7 +173,8 @@ use flectar_mail_core::models::{
@@ -1065,7 +1340,7 @@ index 22d686a..3daf1f8 100644
  }
  
  #[derive(Clone, Default)]
-@@ -5195,6 +5228,20 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5199,6 +5232,20 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
              if update.finishes_account_setup {
                  app.set_account_setup_in_progress(false);
              }
@@ -1086,7 +1361,7 @@ index 22d686a..3daf1f8 100644
              if update.finishes_oauth {
                  app.set_oauth_in_progress(false);
                  app.set_oauth_authorization_url("".into());
-@@ -5462,6 +5509,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5466,6 +5513,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1094,7 +1369,7 @@ index 22d686a..3daf1f8 100644
                  })
                  .await;
          });
-@@ -5565,6 +5613,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5569,6 +5617,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: true,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1102,7 +1377,7 @@ index 22d686a..3daf1f8 100644
                  })
                  .await;
          });
-@@ -5608,6 +5657,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5612,6 +5661,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1110,7 +1385,7 @@ index 22d686a..3daf1f8 100644
                  })
                  .await;
          });
-@@ -5650,6 +5700,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5654,6 +5704,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1118,7 +1393,7 @@ index 22d686a..3daf1f8 100644
                  })
                  .await;
          });
-@@ -5692,6 +5743,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5696,6 +5747,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1126,7 +1401,7 @@ index 22d686a..3daf1f8 100644
                  })
                  .await;
          });
-@@ -5736,6 +5788,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5740,6 +5792,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1134,7 +1409,7 @@ index 22d686a..3daf1f8 100644
                  })
                  .await;
          });
-@@ -5775,6 +5828,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5779,6 +5832,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1142,7 +1417,7 @@ index 22d686a..3daf1f8 100644
                  })
                  .await;
          });
-@@ -5814,6 +5868,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5818,6 +5872,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1150,7 +1425,7 @@ index 22d686a..3daf1f8 100644
                  })
                  .await;
          });
-@@ -5857,6 +5912,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5861,6 +5916,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1158,7 +1433,7 @@ index 22d686a..3daf1f8 100644
                  })
                  .await;
          });
-@@ -5897,6 +5953,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5901,6 +5957,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1166,7 +1441,7 @@ index 22d686a..3daf1f8 100644
                  })
                  .await;
          });
-@@ -5940,6 +5997,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5944,6 +6001,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1174,7 +1449,7 @@ index 22d686a..3daf1f8 100644
                  })
                  .await;
          });
-@@ -5972,6 +6030,101 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -5976,6 +6034,101 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
          app.set_password_cache_enabled(enabled);
      });
  
@@ -1276,7 +1551,7 @@ index 22d686a..3daf1f8 100644
      let app_weak = app.as_weak();
      let state_for_remote_images = Rc::clone(&state);
      let runtime_for_remote_images = runtime.clone();
-@@ -6929,47 +7082,271 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -6933,47 +7086,271 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
              };
              app.set_account_setup_in_progress(true);
              let updates = ui_task_tx_for_account.clone();
@@ -1583,7 +1858,7 @@ index 22d686a..3daf1f8 100644
      let app_weak = app.as_weak();
      let state_for_oauth = Rc::clone(&state);
      let runtime_for_oauth = runtime.clone();
-@@ -7041,6 +7418,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7045,6 +7422,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                          finishes_account_setup: false,
                          finishes_oauth: true,
                          close_to_tray: None,
@@ -1591,7 +1866,7 @@ index 22d686a..3daf1f8 100644
                      }
                  }
                  Err(error) => UiTaskUpdate {
-@@ -7054,6 +7432,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7058,6 +7436,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: true,
                      close_to_tray: None,
@@ -1599,7 +1874,7 @@ index 22d686a..3daf1f8 100644
                  },
              };
              let _ = updates.send(update).await;
-@@ -7116,6 +7495,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7120,6 +7499,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                          finishes_account_setup: false,
                          finishes_oauth: true,
                          close_to_tray: None,
@@ -1607,7 +1882,7 @@ index 22d686a..3daf1f8 100644
                      }
                  }
                  Err(error) => UiTaskUpdate {
-@@ -7129,6 +7509,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7133,6 +7513,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: true,
                      close_to_tray: None,
@@ -1615,7 +1890,7 @@ index 22d686a..3daf1f8 100644
                  },
              };
              let _ = updates.send(update).await;
-@@ -7215,6 +7596,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7219,6 +7600,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: true,
                      close_to_tray: None,
@@ -1623,7 +1898,7 @@ index 22d686a..3daf1f8 100644
                  })
                  .await;
          });
-@@ -7255,6 +7637,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7259,6 +7641,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1631,7 +1906,7 @@ index 22d686a..3daf1f8 100644
                  })
                  .await;
          });
-@@ -7289,6 +7672,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7293,6 +7676,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1639,7 +1914,7 @@ index 22d686a..3daf1f8 100644
                  })
                  .await;
          });
-@@ -7352,6 +7736,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7356,6 +7740,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1647,7 +1922,7 @@ index 22d686a..3daf1f8 100644
                  })
                  .await;
          });
-@@ -7410,6 +7795,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7414,6 +7799,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1655,7 +1930,7 @@ index 22d686a..3daf1f8 100644
                  })
                  .await;
          });
-@@ -7445,6 +7831,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7449,6 +7835,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1663,7 +1938,7 @@ index 22d686a..3daf1f8 100644
                  })
                  .await;
          });
-@@ -7476,6 +7863,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
+@@ -7480,6 +7867,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>>
                      finishes_account_setup: false,
                      finishes_oauth: false,
                      close_to_tray: None,
@@ -1671,8 +1946,30 @@ index 22d686a..3daf1f8 100644
                  })
                  .await;
          });
+diff --git a/src/remote.rs b/src/remote.rs
+index 5941b8dca..e6050127f 100644
+--- a/src/remote.rs
++++ b/src/remote.rs
+@@ -464,7 +464,7 @@ async fn pinned_public_client(url: &reqwest::Url) -> Option<reqwest::Client> {
+ 
+ #[cfg(feature = "remote-content")]
+ fn image_client_builder() -> reqwest::ClientBuilder {
+-    flectar_mail_core::net::tls::client_builder()
++    flectar_mail_core::net::tls::client_builder_default()
+         .user_agent("Flectar Mail bounded remote image loader/0.1")
+         .connect_timeout(Duration::from_secs(4))
+         .timeout(Duration::from_secs(12))
+@@ -1006,7 +1006,7 @@ mod tests {
+                 stream.write_all(&body).unwrap();
+             });
+             let actual = rt.block_on(async {
+-                let response = flectar_mail_core::net::tls::client_builder()
++                let response = flectar_mail_core::net::tls::client_builder_default()
+                     .no_proxy()
+                     .timeout(std::time::Duration::from_secs(2))
+                     .build()
 diff --git a/src/sync_controller.rs b/src/sync_controller.rs
-index 218457e..603882f 100644
+index 218457e9d..603882f60 100644
 --- a/src/sync_controller.rs
 +++ b/src/sync_controller.rs
 @@ -1183,6 +1183,7 @@ fn reload_accounts(
@@ -1684,7 +1981,7 @@ index 218457e..603882f 100644
              .await;
      });
 diff --git a/src/window_controller.rs b/src/window_controller.rs
-index 30d1a19..4f5ffab 100644
+index 30d1a1979..4f5ffabc6 100644
 --- a/src/window_controller.rs
 +++ b/src/window_controller.rs
 @@ -504,6 +504,7 @@ fn close_behavior_update(message: UiMessage, close_to_tray: Option<bool>) -> UiT
@@ -1696,7 +1993,7 @@ index 30d1a19..4f5ffab 100644
  }
  
 diff --git a/ui/app.slint b/ui/app.slint
-index 0316aa1..200ef98 100644
+index 4add87070..55c7801b4 100644
 --- a/ui/app.slint
 +++ b/ui/app.slint
 @@ -23,6 +23,7 @@ export { Notice } from "notice.slint";
@@ -1716,7 +2013,7 @@ index 0316aa1..200ef98 100644
  import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
  import { ContactImport } from "contact-import.slint";
  import { BlockSender } from "block-sender.slint";
-@@ -1604,6 +1607,9 @@ export component AppWindow inherits Window {
+@@ -1607,6 +1610,9 @@ export component AppWindow inherits Window {
      in-out property <string> incoming_security: "tls";
      in-out property <string> smtp_security: "tls";
      in-out property <string> trusted_certificate_pem;
@@ -1726,7 +2023,7 @@ index 0316aa1..200ef98 100644
      // The account form's advanced settings (#252).
      in-out property <bool> account_sends_mail: true;
      in-out property <string> incoming_login: "automatic";
-@@ -2508,6 +2514,9 @@ export component AppWindow inherits Window {
+@@ -2513,6 +2519,9 @@ export component AppWindow inherits Window {
              incoming_security <=> root.incoming_security;
              smtp_security <=> root.smtp_security;
              trusted_certificate_pem <=> root.trusted_certificate_pem;
@@ -1736,7 +2033,7 @@ index 0316aa1..200ef98 100644
              account_sends_mail <=> root.account_sends_mail;
              incoming_login <=> root.incoming_login;
              smtp_login <=> root.smtp_login;
-@@ -2813,6 +2822,14 @@ export component AppWindow inherits Window {
+@@ -2817,6 +2826,14 @@ export component AppWindow inherits Window {
          z: 16000;
      }
  
@@ -1753,36 +2050,29 @@ index 0316aa1..200ef98 100644
          y: root.content-y;
 diff --git a/ui/certificate-verification.slint b/ui/certificate-verification.slint
 new file mode 100644
-index 0000000..442af54
+index 000000000..b625f9a4a
 --- /dev/null
 +++ b/ui/certificate-verification.slint
-@@ -0,0 +1,24 @@
-+// Certificate verification TOFU dialog state.  When a server presents an
-+// untrusted or otherwise invalid TLS certificate during account setup, the
-+// properties here carry its details and the callbacks report the user's
-+// decision (src/mail_setup.rs).
-+export global CertVerification {
-+    // Whether the dialog is shown.
-+    in-out property <bool> visible;
-+    // The server hostname that presented the certificate.
-+    in property <string> host;
-+    // SHA-256 fingerprint of the DER certificate (hex).
-+    in property <string> sha256_fingerprint;
-+    // SHA-256 SPKI fingerprint for pinning (hex).
-+    in property <string> spki_fingerprint;
-+    // PEM-encoded end-entity certificate.
-+    in property <string> pem;
-+    // Human-readable summary of problems found with this certificate.
-+    in property <string> problems;
+@@ -0,0 +1,17 @@
++// Copyright © 2026 Flectar Mail authors — AGPL-3.0-only.
++// Certificate-verification global: properties the TLS-verification dialog reads
++// and callbacks the user's decision goes through.
 +
-+    // User decisions:
-+    callback accept_once();    // Trust for this session only.
-+    callback accept_always();  // Save to known certificates.
-+    callback pin();            // Save and pin SPKI fingerprint.
-+    callback reject();         // Do not connect.
++export global CertVerification {
++    in-out property <string> host;
++    in-out property <string> sha256-fingerprint;
++    in-out property <string> spki-fingerprint;
++    in-out property <string> pem;
++    in-out property <string> problems;
++    in-out property <bool> visible;
++
++    callback accept_once();
++    callback accept_always();
++    callback pin();
++    callback reject();
 +}
 diff --git a/ui/components/mail-security-fields.slint b/ui/components/mail-security-fields.slint
-index 4b17bb3..4a515bf 100644
+index 4b17bb3cb..4a515bf46 100644
 --- a/ui/components/mail-security-fields.slint
 +++ b/ui/components/mail-security-fields.slint
 @@ -40,6 +40,13 @@ export component MailSecurityFields inherits VerticalBox {
@@ -1856,205 +2146,172 @@ index 4b17bb3..4a515bf 100644
  // The account form's advanced settings (#252), during setup and edits. They
 diff --git a/ui/dialogs/certificate-verification-dialog.slint b/ui/dialogs/certificate-verification-dialog.slint
 new file mode 100644
-index 0000000..0a3b0fc
+index 000000000..51d8e9742
 --- /dev/null
 +++ b/ui/dialogs/certificate-verification-dialog.slint
-@@ -0,0 +1,193 @@
-+import { VerticalBox, HorizontalBox, ScrollView } from "std-widgets.slint";
-+import { AppTheme } from "../design-system.slint";
-+import { Button } from "../components/button.slint";
-+import { TypeScale } from "../typography.slint";
+@@ -0,0 +1,160 @@
++// Copyright © 2026 Flectar Mail authors — AGPL-3.0-only.
++// Dialog shown when a server's TLS certificate is not trusted.
++// The user can accept it once, always (adds to TOFU store), pin it,
++// or reject the connection.
++
 +import { CertVerification } from "../certificate-verification.slint";
++import { Button } from "../components/button.slint";
 +
-+// Presented during account setup when the server's TLS certificate cannot
-+// be verified.  Shows certificate details and lets the user decide whether
-+// to trust it, pin it, or cancel the connection.
-+export component CertificateVerificationDialog inherits Rectangle {
-+    private property <bool> narrow: panel.width < 380px;
++export component CertificateVerificationDialog inherits Dialog {
++    min-width: 480px;
++    max-width: 640px;
 +
-+    visible: CertVerification.visible;
-+    background: #00000088;
-+    z: 60000;
-+    accessible-role: groupbox;
-+    accessible-label: @tr("Certificate verification");
++    title: @tr("Certificate Verification — {0}", CertVerification.host);
 +
-+    changed visible => {
-+        if self.visible {
-+            dialog-focus.focus();
-+        }
-+    }
++    VerticalLayout {
++        padding: 16px;
++        spacing: 12px;
 +
-+    // Consume pointer input over the scrim.
-+    TouchArea { }
-+
-+    panel := Rectangle {
-+        x: (parent.width - self.width) / 2;
-+        y: (parent.height - self.height) / 2;
-+        width: min(480px, parent.width - 32px);
-+        height: min(560px, parent.height - 32px);
-+        border-radius: 14px;
-+        border-width: 1px;
-+        border-color: AppTheme.control-border;
-+        background: AppTheme.surface;
-+        clip: true;
-+
-+        dialog-focus := FocusScope {
-+            capture-key-pressed(event) => {
-+                if event.text == Key.Escape {
-+                    CertVerification.visible = false;
-+                    CertVerification.reject();
-+                    return accept;
-+                }
-+                reject
++        // Warning header
++        HorizontalLayout {
++            spacing: 8px;
++            Text {
++                text: @tr("⚠ The server's TLS certificate could not be verified");
++                font-weight: 700;
++                wrap: word-wrap;
 +            }
++        }
 +
-+            VerticalBox {
-+                padding: 24px;
-+                spacing: 12px;
++        // Problems
++        Text {
++            text: CertVerification.problems;
++            color: #d32f2f;
++            wrap: word-wrap;
++            font-size: 14px;
++        }
++
++        // Certificate details group — Rectangle for border support
++        Rectangle {
++            border-width: 1px;
++            border-color: #ccc;
++            border-radius: 4px;
++            background: transparent;
++
++            VerticalLayout {
++                padding: 12px;
++                spacing: 8px;
 +
 +                Text {
-+                    text: @tr("Certificate verification required");
-+                    color: AppTheme.heading;
-+                    font-size: TypeScale.title-large;
++                    text: @tr("Certificate details");
 +                    font-weight: 600;
 +                }
-+                Text {
-+                    text: @tr("The server's TLS certificate could not be verified.");
-+                    color: AppTheme.secondary;
-+                    font-size: TypeScale.body;
-+                    wrap: word-wrap;
-+                }
 +
-+                // Problems summary
-+                if CertVerification.problems != "" : Rectangle {
-+                    border-radius: 8px;
-+                    background: AppTheme.destructive.transparentize(0.88);
-+                    border-width: 1px;
-+                    border-color: AppTheme.destructive.transparentize(0.4);
-+                    VerticalBox {
-+                        x: 12px;
-+                        y: 12px;
-+                        width: parent.width - 24px;
-+                        height: parent.height - 24px;
-+                        Text {
-+                            text: CertVerification.problems;
-+                            color: AppTheme.destructive;
-+                            font-size: TypeScale.caption;
-+                            wrap: word-wrap;
-+                        }
-+                    }
-+                }
-+
-+                // Certificate details
-+                ScrollView {
-+                    vertical-stretch: 1;
-+                    VerticalBox {
-+                        padding: 0px;
-+                        padding-right: 12px;
-+                        spacing: 8px;
-+
-+                        Text {
-+                            text: @tr("Server: {}",
-+                                CertVerification.host != "" ? CertVerification.host : @tr("(unknown)"));
-+                            color: AppTheme.heading;
-+                            font-size: TypeScale.body;
-+                            font-weight: 600;
-+                            wrap: word-wrap;
-+                        }
-+
-+                        HorizontalBox {
-+                            spacing: 4px;
-+                            Text {
-+                                text: @tr("SHA-256 fingerprint:");
-+                                color: AppTheme.secondary;
-+                                font-size: TypeScale.secondary;
-+                            }
-+                            Text {
-+                                text: CertVerification.sha256_fingerprint;
-+                                color: AppTheme.body;
-+                                font-size: TypeScale.caption;
-+                                font-family: "monospace";
-+                                wrap: word-wrap;
-+                            }
-+                        }
-+
-+                        HorizontalBox {
-+                            spacing: 4px;
-+                            Text {
-+                                text: @tr("SPKI fingerprint:");
-+                                color: AppTheme.secondary;
-+                                font-size: TypeScale.secondary;
-+                            }
-+                            Text {
-+                                text: CertVerification.spki_fingerprint;
-+                                color: AppTheme.body;
-+                                font-size: TypeScale.caption;
-+                                font-family: "monospace";
-+                                wrap: word-wrap;
-+                            }
-+                        }
-+
-+                        Text {
-+                            text: @tr("Verify the fingerprints above with your server administrator before trusting this certificate.");
-+                            color: AppTheme.muted;
-+                            font-size: TypeScale.caption;
-+                            wrap: word-wrap;
-+                        }
-+
-+                        Text {
-+                            text: @tr("What would you like to do with this certificate?");
-+                            color: AppTheme.heading;
-+                            font-size: TypeScale.body;
-+                            font-weight: 600;
-+                            wrap: word-wrap;
-+                        }
-+                    }
-+                }
-+
-+                // Buttons
-+                VerticalBox {
++                // Host
++                HorizontalLayout {
 +                    spacing: 8px;
-+
-+                    Button {
-+                        height: 40px;
-+                        text: @tr("Accept once (this session only)");
-+                        clicked => {
-+                            CertVerification.visible = false;
-+                            CertVerification.accept_once();
-+                        }
++                    Text {
++                        text: @tr("Host:");
++                        min-width: 100px;
++                        color: #888;
 +                    }
-+                    Button {
-+                        height: 40px;
-+                        text: @tr("Accept always (save to trusted certificates)");
-+                        primary: true;
-+                        clicked => {
-+                            CertVerification.visible = false;
-+                            CertVerification.accept_always();
-+                        }
-+                    }
-+                    Button {
-+                        height: 40px;
-+                        text: @tr("Pin certificate (verify exact certificate)");
-+                        clicked => {
-+                            CertVerification.visible = false;
-+                            CertVerification.pin();
-+                        }
-+                    }
-+                    Button {
-+                        height: 40px;
-+                        text: @tr("Reject");
-+                        clicked => {
-+                            CertVerification.visible = false;
-+                            CertVerification.reject();
-+                        }
++                    Text {
++                        text: CertVerification.host;
++                        font-family: "monospace";
 +                    }
 +                }
++
++                // SHA-256 fingerprint
++                HorizontalLayout {
++                    spacing: 8px;
++                    Text {
++                        text: @tr("SHA-256:");
++                        min-width: 100px;
++                        color: #888;
++                    }
++                    Text {
++                        text: CertVerification.sha256-fingerprint;
++                        font-family: "monospace";
++                        font-size: 12px;
++                        wrap: word-wrap;
++                    }
++                }
++
++                // SPKI fingerprint (for pinning)
++                HorizontalLayout {
++                    spacing: 8px;
++                    Text {
++                        text: @tr("SPKI (pin):");
++                        min-width: 100px;
++                        color: #888;
++                    }
++                    Text {
++                        text: CertVerification.spki-fingerprint;
++                        font-family: "monospace";
++                        font-size: 12px;
++                        wrap: word-wrap;
++                    }
++                }
++            }
++        }
++
++        // Stretcher
++        VerticalLayout {}
++
++        // Action buttons
++        HorizontalLayout {
++            spacing: 8px;
++            alignment: end;
++
++            Button {
++                text: @tr("Accept Once");
++                clicked => {
++                    CertVerification.accept_once();
++                }
++            }
++            Button {
++                text: @tr("Accept Always");
++                clicked => {
++                    CertVerification.accept_always();
++                }
++            }
++            Button {
++                text: @tr("Pin");
++                clicked => {
++                    CertVerification.pin();
++                }
++            }
++            Button {
++                text: @tr("Reject");
++                clicked => {
++                    CertVerification.reject();
++                }
++            }
++        }
++
++        // Keyboard hints
++        HorizontalLayout {
++            spacing: 16px;
++            Text {
++                text: @tr("Enter — Accept Once");
++                font-size: 12px;
++                color: #888;
++            }
++            Text {
++                text: @tr("Shift+Enter — Accept Always");
++                font-size: 12px;
++                color: #888;
++            }
++            Text {
++                text: @tr("Ctrl+Shift+Enter — Pin");
++                font-size: 12px;
++                color: #888;
++            }
++            Text {
++                text: @tr("Escape — Reject");
++                font-size: 12px;
++                color: #888;
 +            }
 +        }
 +    }
 +}
 diff --git a/ui/dialogs/settings-dialog.slint b/ui/dialogs/settings-dialog.slint
-index c56a0d4..67493a3 100644
+index cd2828574..506ae8c36 100644
 --- a/ui/dialogs/settings-dialog.slint
 +++ b/ui/dialogs/settings-dialog.slint
 @@ -578,6 +578,9 @@ export component SettingsDialog inherits Rectangle {
@@ -2067,7 +2324,15 @@ index c56a0d4..67493a3 100644
      // The account form's advanced settings (#252).
      in-out property <bool> account_sends_mail: true;
      in-out property <string> incoming_login: "automatic";
-@@ -1183,6 +1186,7 @@ export component SettingsDialog inherits Rectangle {
+@@ -591,6 +594,7 @@ export component SettingsDialog inherits Rectangle {
+     callback retry_oauth_browser();
+     callback copy_oauth_link();
+     callback submit_oauth_redirect(string);
++    callback set-password-cache(bool);
+     callback import_mail_certificate();
+     in-out property <string> incoming_host: "";
+     in-out property <string> incoming_port: "993";
+@@ -1182,6 +1186,7 @@ export component SettingsDialog inherits Rectangle {
              root.incoming_security = account.incoming_security;
              root.smtp_security = account.smtp_security;
              root.trusted_certificate_pem = account.trusted_certificate_pem;
@@ -2075,7 +2340,7 @@ index c56a0d4..67493a3 100644
              root.incoming_host = account.incoming_host;
              root.incoming_port = account.incoming_port;
              root.smtp_host = account.smtp_host;
-@@ -4800,6 +4804,9 @@ export component SettingsDialog inherits Rectangle {
+@@ -4799,6 +4804,9 @@ export component SettingsDialog inherits Rectangle {
                                      sends-mail: root.account_sends_mail;
                                      certificate-pem <=> root.trusted_certificate_pem;
                                      import-certificate => { root.import_mail_certificate(); }
@@ -2086,10 +2351,10 @@ index c56a0d4..67493a3 100644
                                  if root.account_protocol != "jmap" : MailAdvancedFields {
                                      incoming-protocol: root.account_protocol;
 diff --git a/ui/models.slint b/ui/models.slint
-index cf451f3..088ddae 100644
+index 5100f1d75..b5ab96384 100644
 --- a/ui/models.slint
 +++ b/ui/models.slint
-@@ -368,6 +368,9 @@ export struct AccountRow {
+@@ -370,6 +370,9 @@ export struct AccountRow {
      // IMAP: what downloads ahead of time, "headers", "messages" or
      // "everything" (#253).
      download: string,
