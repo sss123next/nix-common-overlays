@@ -6,10 +6,10 @@ self: super: {
     with gnome;
     with gsettings-desktop-schemas;
     with llvmPackages;
+    # libaom больше не аргумент darktable (upstream nixpkgs) — прокидывается через libavif_my
     (darktable.override {
       stdenv = llvmPackages.stdenv;
       exiv2 = self.exiv2_my;
-      libaom = self.libaom_my;
       libavif = self.libavif_my;
     }).overrideAttrs
       (old: rec {
