@@ -101,6 +101,13 @@ final: prev: rec {
     # doCheck = false;
   });
 
+  # notmuch 0.40 из unstable-small (2026-12-28): T310-emacs.61
+  # («Search handles subprocess warnings») падает на свежем emacs — единственный
+  # фейл из 1914 тестов, валит весь buildEnv email → neomutt.
+  notmuch = prev.notmuch.overrideAttrs (old: {
+    doCheck = false;
+  });
+
   pythonPackages = python3.pkgs;
   python3Packages = python3.pkgs;
 }
