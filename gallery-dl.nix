@@ -5,7 +5,7 @@ self: super: {
     with self.shiton3.pkgs;
     self.shiton3.pkgs.buildPythonPackage rec {
       pname = "gallery-dl";
-      version = "git";
+      version = "unstable-2026-12-29";
       format = "setuptools";
       src = fetchGit {
         url = "https://github.com/mikf/gallery-dl";
