@@ -18,6 +18,10 @@ self: super: {
       # whatever libvpl was resolved at the base package's overlay stage).
       libvpl = self.libvpl;
 
+      # Используем наш whisper-cpp (линкованный с нашей llama-cpp-vulkan без
+      # npm UI), чтобы не тащить оригинальный llama-cpp с падающим npm-шагом.
+      whisper-cpp = self.whisper-cpp;
+
       # --- Licensing ---
       withUnfree = true;
 
