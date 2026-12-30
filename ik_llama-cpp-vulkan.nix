@@ -7,15 +7,15 @@ self: super: {
       let
         # Пин апстрима: релизных тегов у ik_llama.cpp нет (только стаб t0002),
         # см. research/nix-overlays/git-version-packaging.
-        srcRev = "2bdaeff87b60f04b25577d7fc27b01fe4124243b";
+        srcRev = "9bf1721be211c28b4fe38e69c5591af0235d1913";
         # Реквизиты для build-info (в tarball'е .git нет → git-ветка не сработает):
-        # 5565 = rev-list --count main на момент пина srcRev.
-        buildNumber = "5565";
-        buildCommit = "2bdaeff8";
+        # 5604 = rev-list --count main на момент пина srcRev.
+        buildNumber = "5604";
+        buildCommit = "9bf1721";
       in
       {
         pname = "ik_llama-cpp-vulkan";
-        version = "unstable-2026-12-27";
+        version = "unstable-2026-12-30";
 
         # fetchGit с ref без rev невозможен в pure-mode (flake eval падает:
         # "in pure evaluation mode, 'fetchGit' doesn't fetch unlocked input"),
@@ -24,7 +24,7 @@ self: super: {
           owner = "ikawrakow";
           repo = "ik_llama.cpp";
           rev = srcRev;
-          hash = "sha256-MRBeVw6RWG2gQ26H++gEegK9FFsfRIRxzsxpPhCyD18=";
+          hash = "sha256-4Imdr6DccBQa1gDS76LO73De2pAWgXsFb7hLpg7esEo=";
         };
 
         # --print-stats / --no-print-stats / --stats-interval N: тонкий вывод
