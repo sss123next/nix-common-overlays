@@ -308,6 +308,8 @@ in
       # http://localhost:<port>/ — на машинах, где localhost уходит в ::1,
       # страница мастера не загружалась вовсе (пустое окно).
       ./crealityprint-git/webguide-local-ip.patch
+      # Clang 23: line_alg::distance_to_squared не выводит шаблон из Eigen-выражения.
+      ./crealityprint-git/aabbtree-lines-cast-origin.patch
       # (Закрытые Creality-библиотеки CR_TPMS/CR_KM_RECIPE/CR_FILLTENSOR не
       # патчим: в репозитории лежат готовые linux/x86_64-архивы, см. cmakeFlags
       # и NIX_CFLAGS_COMPILE. PahoMqttCpp: nixpkgs собирает shared, а не
