@@ -97,10 +97,25 @@ self: super: {
         # Upstream applies patches/ink+7.0.3.patch in root postinstall via patch-package; Nixpkgs' pnpm hooks disable lifecycle scripts, so run it explicitly (offline, local only).
         ./node_modules/.bin/patch-package || pnpm --offline exec patch-package
 
+        # pnpmConfigHook only patches shebangs under the ROOT node_modules. mobile-mcp has its own
+        # pinned typescript (lockfile override '@qwen-code/mobile-mcp>typescript': 5.8.2), materialized
+        # in packages/<ws>/node_modules, whose bin shim still says '#!/usr/bin/env node' -- and there is
+        # no /usr/bin/env in the sandbox, so running it dies with status 126. Patch workspace trees too.
+        for d in node_modules packages/*/node_modules integrations/*/node_modules; do
+          if [ -d "$d" ]; then patchShebangs --build "$d"; fi
+        done
+
+        # worker-gateway / qwen-live / mobile-mcp are workspace members that declare bin entries
+        # pointing at their dist/. pnpm links those stubs into node_modules/.bin, so leaving the
+        # three unbuilt leaves dangling symlinks -- and GNU tar --dereference in installPhase exits
+        # 1 on a dangling link (pipefail turns the warning into a build failure). Build them.
         pnpm -r --filter "{./packages/cli}..." \
              --filter "@qwen-code/node-repl-mcp" \
              --filter "@qwen-code/channel-plugin-example" \
-             --filter "@qwen-code/generated-ui" run build
+             --filter "@qwen-code/generated-ui" \
+             --filter "@qwen-code/worker-gateway" \
+             --filter "@qwen-code/qwen-live" \
+             --filter "@qwen-code/mobile-mcp" run build
 
         # The settings-schema step of "pnpm generate".
         node --import tsx/esm scripts/generate-settings-schema.ts
